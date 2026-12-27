@@ -108,3 +108,53 @@ html.high-contrast :focus-visible {
   background: #9ca3af;
 }
 
+/* Slow ambient Ken Burns motion + gentle sage/ivory sunbeam for auth background */
+@keyframes authKenBurns {
+  0% {
+    transform: scale(1.06) translate3d(0, 0, 0);
+  }
+  50% {
+    transform: scale(1.14) translate3d(-1.5%, -1.5%, 0);
+  }
+  100% {
+    transform: scale(1.06) translate3d(0, 0, 0);
+  }
+}
+
+@keyframes authSunbeamFloat {
+  0% {
+    transform: translate3d(-3%, -2%, 0) scale(1);
+    opacity: 0.45;
+  }
+  50% {
+    transform: translate3d(4%, 3%, 0) scale(1.08);
+    opacity: 0.65;
+  }
+  100% {
+    transform: translate3d(-3%, -2%, 0) scale(1);
+    opacity: 0.45;
+  }
+}
+
+.auth-ambient-motion {
+  animation: authKenBurns 28s ease-in-out infinite;
+  will-change: transform;
+}
+
+.auth-sunbeam {
+  background: radial-gradient(circle at 28% 30%, rgba(167, 201, 181, 0.38), rgba(248, 247, 244, 0.08) 55%, transparent 72%);
+  animation: authSunbeamFloat 18s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .auth-ambient-motion,
+  .auth-sunbeam {
+    animation: none !important;
+  }
+}
+
+html.high-contrast .auth-ambient-backdrop {
+  display: none !important;
+}
+

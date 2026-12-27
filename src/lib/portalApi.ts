@@ -1,6 +1,7 @@
 import type { AppStatePayload } from '../types';
 import type {
   AuthUser,
+  AutomationRuleConfig,
   DiseasePatternResult,
   IntegrationStatus,
   LangCode,
@@ -235,9 +236,68 @@ export async function groqAssistantApi(
 
 export async function triggerAutomation(
   token: string,
-  kind: 'daily-digest' | 'low-petty-cash' | 'equipment-sla'
-): Promise<{ logs: NotificationLog[] }> {
-  return apiFetch(`/api/automations/${kind}`, { method: 'POST' }, token);
+  kind: 'daily-digest' | 'low-petty-cash' | 'equipment-sla' | 'doctor-weekly',
+  body?: Record<string, unknown>
+): Promise<{
+  logs: NotificationLog[];
+  rules?: AutomationRuleConfig[];
+  state?: AppStatePayload;
+  shareUrl?: string;
+}> {
+  return apiFetch(
+    `/api/automations/${kind}`,
+    { method: 'POST', body: body ? JSON.stringify(body) : undefined },
+    token
+  );
+}
+
+export async function fetchAutomationRules(token: string): Promise<{
+  rules: AutomationRuleConfig[];
+  logs: NotificationLog[];
+}> {
+  return apiFetch('/api/automations/rules', {}, token);
+}
+
+export async function toggleAutomationRule(token: string, ruleId: string): Promise<{
+  rule: AutomationRuleConfig;
+  rules: AutomationRuleConfig[];
+}> {
+  return apiFetch(`/api/automations/rules/${encodeURIComponent(ruleId)}/toggle`, { method: 'POST' }, token);
+}
+
+export async function draftFamilyDigestApi(
+  token: string,
+  residentId: string,
+  rawNotes: string
+): Promise<{ text: string; heldForClinician: boolean }> {
+  return apiFetch('/api/groq/digest-draft', { method: 'POST', body: JSON.stringify({ residentId, rawNotes }) }, token);
+}
+
+export async function publishTimelineUpdateApi(
+  token: string,
+  payload: {
+    residentId: string;
+    title: string;
+    detail: string;
+    category?: 'tea' | 'meal' | 'medication' | 'physio' | 'vitals' | 'activity' | 'doctor' | 'hospice';
+    approvedForFamily?: boolean;
+  }
+): Promise<{ state: AppStatePayload; heldForClinician: boolean }> {
+  return apiFetch('/api/timeline', { method: 'POST', body: JSON.stringify(payload) }, token);
+}
+
+export async function sendVoiceConciergeTurn(payload: {
+  message: string;
+  language: 'English' | 'Hindi' | 'Hinglish';
+  history: Array<{ role: 'user' | 'assistant'; text: string }>;
+}) {
+  return apiFetch<{
+    reply: string;
+    executedTools: Array<{ name: string; args: Record<string, unknown>; result: Record<string, unknown> }>;
+    handoffTriggered: boolean;
+    handoffReason?: string;
+    state?: AppStatePayload;
+  }>('/api/ai/voice-agent', { method: 'POST', body: JSON.stringify(payload) });
 }
 
 export async function triggerResidentSos(token: string, note: string) {

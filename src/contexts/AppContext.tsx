@@ -51,6 +51,7 @@ const DEFAULT_INTEGRATIONS: IntegrationStatus = {
   supabase: false,
   elasticsearch: false,
   groq: false,
+  gemini: false,
   resendEmail: false,
   whatsapp: false,
 };

@@ -1,11 +1,18 @@
 import { GoogleGenAI } from '@google/genai';
-import type { BranchId, Resident, RateCard } from '../src/types.ts';
+import type { BranchId, Resident, RateCard, VitalsReading } from '../src/types.ts';
+import type { DiseasePatternResult } from '../src/lib/portalTypes.ts';
 import { store } from './store.ts';
+
+export function isGeminiConfigured(): boolean {
+  return Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 5);
+}
 
 function getClient() {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
-    throw new Error('GEMINI_API_KEY is not configured in server secrets.');
+    const err = new Error('GEMINI_API_KEY is not configured in server secrets.');
+    (err as Error & { status?: number }).status = 503;
+    throw err;
   }
   return new GoogleGenAI({
     apiKey,
@@ -13,31 +20,76 @@ function getClient() {
   });
 }
 
-const MODEL_ID = 'gemini-helium';
+function getAudioClient() {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    const err = new Error('GEMINI_API_KEY is not configured in server secrets.');
+    (err as Error & { status?: number }).status = 503;
+    throw err;
+  }
+  return new GoogleGenAI({
+    apiKey,
+    apiVersion: 'v1beta',
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+}
+
+const FAST_MODEL_ID = 'gemini-3.5-flash-lite';
+
+function parseJsonSafe<T>(raw: string): T {
+  const trimmed = raw.trim();
+  const match = trimmed.match(/\{[\s\S]*\}/);
+  return JSON.parse(match ? match[0] : trimmed) as T;
+}
+
+export async function transcribeAudioWithGemini(
+  audioBase64: string,
+  mimeType: string,
+  language: string
+): Promise<string> {
+  const audioAi = getAudioClient();
+  const cleanMime = mimeType && mimeType.startsWith('audio/') ? mimeType.split(';')[0] : 'audio/webm';
+  const interaction = await audioAi.interactions.create({
+    model: 'gemini-3.5-transcribe',
+    input: [
+      {
+        type: 'audio',
+        data: audioBase64,
+        mime_type: cleanMime,
+      },
+      {
+        type: 'text',
+        text: `Transcribe verbatim (${language === 'hi' ? 'Hindi/Hinglish/English' : 'English/Hinglish'}).`,
+      },
+    ],
+    store: false,
+  });
+
+  const text = interaction.output_text?.trim();
+  if (!text) {
+    throw new Error('Transcription returned empty audio text.');
+  }
+  return text;
+}
 
 export async function parseVoiceNoteToStructuredJson(transcript: string, residents: Resident[]) {
   const ai = getClient();
   const roster = residents
-    .map((r) => `${r.id}: ${r.preferredName} (${r.fullName}), Room ${r.roomNumber}, ${r.branchId}`)
-    .join('\n');
+    .map((r) => `${r.id}|${r.preferredName} (${r.fullName})|Rm${r.roomNumber}|${r.branchId}`)
+    .join('; ');
 
   const interaction = await ai.interactions.create({
-    model: MODEL_ID,
+    model: FAST_MODEL_ID,
     store: false,
-    system_instruction: `You are Gracias Living's Nurse & Caregiver Voice Logging Co-Pilot.
-Parse Hindi, Hinglish, or English shift notes spoken by busy senior-care nurses into structured JSON.
-NEVER diagnose, prescribe, or suggest medication changes.
-Match the resident from this live roster:
-${roster}
-If a value is not mentioned, omit it or use null. Return clean JSON matching the schema.`,
-    input: `Nurse spoken note: "${transcript}"`,
+    system_instruction: `Parse Hindi/Hinglish/English senior-care shift note into JSON (never diagnose/prescribe). Roster: ${roster}`,
+    input: transcript,
     response_format: {
       type: 'text',
       mime_type: 'application/json',
       schema: {
         type: 'object',
         properties: {
-          residentId: { type: 'string', description: 'Best matching resident id from roster' },
+          residentId: { type: 'string' },
           residentName: { type: 'string' },
           roomNumber: { type: 'string' },
           bpSystolic: { type: 'number', nullable: true },
@@ -61,7 +113,91 @@ If a value is not mentioned, omit it or use null. Return clean JSON matching the
   if (!text) {
     throw new Error('Model returned an empty response while parsing voice note.');
   }
-  return JSON.parse(text);
+  return parseJsonSafe(text);
+}
+
+export async function analyzeDiseasePatternWithGemini(
+  resident: Resident,
+  vitalsHistory: VitalsReading[]
+): Promise<DiseasePatternResult> {
+  const ai = getClient();
+  const recent = vitalsHistory.slice(-7).map((v) => ({
+    d: v.recordedAt.slice(5, 10),
+    bp: `${v.systolic}/${v.diastolic}`,
+    o2: v.spo2,
+    hr: v.pulse,
+    sg: v.bloodSugarMgDl,
+  }));
+
+  const interaction = await ai.interactions.create({
+    model: FAST_MODEL_ID,
+    store: false,
+    system_instruction: `Senior-care clinical trend decision support (NEVER diagnose/prescribe). Be concise (summary <= 25 words, 2-3 crisp bullets).`,
+    input: JSON.stringify({
+      name: resident.preferredName,
+      cond: resident.conditions,
+      base: `${resident.baselineVitals.systolic}/${resident.baselineVitals.diastolic},SpO2:${resident.baselineVitals.spo2}`,
+      logs: recent,
+    }),
+    response_format: {
+      type: 'text',
+      mime_type: 'application/json',
+      schema: {
+        type: 'object',
+        properties: {
+          riskLevel: { type: 'string', enum: ['Low', 'Watch', 'Escalate'] },
+          summary: { type: 'string' },
+          patternsDetected: { type: 'array', items: { type: 'string' } },
+          recommendedClinicalReview: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['riskLevel', 'summary', 'patternsDetected', 'recommendedClinicalReview'],
+      },
+    },
+  });
+
+  const text = interaction.output_text?.trim();
+  if (!text) {
+    throw new Error('Model returned an empty pattern analysis.');
+  }
+  const parsed = parseJsonSafe<{
+    riskLevel?: 'Low' | 'Watch' | 'Escalate';
+    summary?: string;
+    patternsDetected?: string[];
+    recommendedClinicalReview?: string[];
+  }>(text);
+
+  return {
+    model: FAST_MODEL_ID,
+    safeguardPassed: true,
+    riskLevel: parsed.riskLevel || 'Watch',
+    summary: parsed.summary || 'Trend scan completed.',
+    patternsDetected: parsed.patternsDetected || [],
+    recommendedClinicalReview: parsed.recommendedClinicalReview || [],
+    disclaimer: 'Decision-Support Only — never diagnoses, prescribes, or replaces treating physician judgment.',
+  };
+}
+
+export async function answerVoiceAssistantWithGemini(params: {
+  question: string;
+  role: string;
+  lang: 'en' | 'hi';
+  context: string;
+}): Promise<{ reply: string; safeguardBlocked: boolean; model: string }> {
+  const ai = getClient();
+  const interaction = await ai.interactions.create({
+    model: FAST_MODEL_ID,
+    store: false,
+    system_instruction: `Gracias Living calm ${params.role} assistant. Reply in 2-3 brief sentences in ${
+      params.lang === 'hi' ? 'simple Hindi (Devanagari)' : 'warm English'
+    }. Use only context; never diagnose/prescribe. Direct emergencies to SOS.`,
+    input: `Context: ${params.context}\nQ: ${params.question}`,
+  });
+
+  const text = interaction.output_text?.trim();
+  if (!text) {
+    throw new Error('Assistant returned an empty response.');
+  }
+  return { reply: text, safeguardBlocked: false, model: FAST_MODEL_ID };
 }
 
 export async function generateEmpatheticFamilyDigest(input: {
@@ -73,19 +209,14 @@ export async function generateEmpatheticFamilyDigest(input: {
   const ai = getClient();
 
   const interaction = await ai.interactions.create({
-    model: MODEL_ID,
+    model: FAST_MODEL_ID,
     store: false,
-    system_instruction: `You are the empathetic Family Communications editor for Gracias Living, a quiet luxury senior living residence in Gurugram.
-Transform terse English, Hindi, or Hinglish nurse notes into a warm, dignified, calm evening WhatsApp/Portal update for the resident's family (many are NRIs living abroad in the UK, US, Singapore, UAE).
-Rules:
-- Never diagnose or invent clinical numbers.
-- If heldForClinician is true, politely omit alarming unreviewed numbers and reassure the family that our clinical team is monitoring closely and Dr. Chitra Anand's office will call directly if needed.
-- Keep it concise (4–6 warm sentences), human, unhurried, and respectful (use "ji" / "Saab" if natural).`,
-    input: `Resident: ${input.resident.fullName} (preferred: ${input.resident.preferredName}), ${input.resident.branchId} home.
-Favorite tea: ${input.resident.lifeStory.favoriteTea}.
-Latest vitals summary: ${input.latestVitalsSummary}.
-Held for clinician review: ${input.heldForClinician ? 'YES — do NOT reveal raw abnormal numbers.' : 'NO — vitals within baseline.'}
-Raw shift notes: "${input.rawNotes}"`,
+    system_instruction: `Gracias Living family editor. Rewrite shift notes into a warm 3-sentence evening update (never diagnose). ${
+      input.heldForClinician
+        ? 'SAFETY GATE ON: Omit raw abnormal vital numbers; reassure family that our clinical team is reviewing.'
+        : 'Include comforting warmth on tea/meals/routine.'
+    }`,
+    input: `${input.resident.preferredName} (${input.resident.branchId}, tea: ${input.resident.lifeStory.favoriteTea}). Vitals: ${input.latestVitalsSummary}. Notes: ${input.rawNotes}`,
   });
 
   const text = interaction.output_text?.trim();
@@ -116,13 +247,13 @@ export async function parseReceiptWithGemini(input: {
 
   contentBlocks.push({
     type: 'text',
-    text: `Extract structured billing data from this pharmacy, lab, oxygen, or physiotherapy receipt for Gracias Living's ₹25,000 resident petty cash ledger.
-Categorize strictly as one of: Medicines, Diagnostics, Physiotherapy, Personal Caregiver, Electricity, Specialized Nursing, Oxygen Support, Hospital Visit Fee.
-${input.rawText ? `Receipt text:\n${input.rawText}` : 'Read the attached receipt image carefully.'}`,
+    text: `Extract billing JSON (category: Medicines|Diagnostics|Physiotherapy|Personal Caregiver|Electricity|Specialized Nursing|Oxygen Support|Hospital Visit Fee). ${
+      input.rawText ? input.rawText : 'Read attached receipt.'
+    }`,
   });
 
   const interaction = await ai.interactions.create({
-    model: MODEL_ID,
+    model: FAST_MODEL_ID,
     store: false,
     input: contentBlocks,
     response_format: {
@@ -153,51 +284,45 @@ ${input.rawText ? `Receipt text:\n${input.rawText}` : 'Read the attached receipt
   if (!text) {
     throw new Error('Model returned an empty receipt parse.');
   }
-  return JSON.parse(text);
+  return parseJsonSafe(text);
 }
 
 export async function runInboundVoiceAgentTurn(input: {
-  message: string;
-  language: 'English' | 'Hindi' | 'Hinglish';
-  history: Array<{ role: 'user' | 'assistant'; text: string }>;
+  message?: string;
+  language?: 'English' | 'Hindi' | 'Hinglish';
+  history?: Array<{ role: 'user' | 'assistant'; text: string }>;
 }) {
   const ai = getClient();
   const currentState = store.getState();
+  const safeMessage = String(input?.message || '').trim() || 'Namaste, please share Gracias Living options.';
+  const safeLanguage: 'English' | 'Hindi' | 'Hinglish' =
+    input?.language === 'English' || input?.language === 'Hindi' || input?.language === 'Hinglish'
+      ? input.language
+      : 'Hinglish';
+  const safeHistory = Array.isArray(input?.history) ? input.history.slice(-6) : [];
 
   const rateSummary = currentState.rateCards
     .map((r: RateCard) => {
       const price =
         r.monthlyRateInr === null
-          ? 'Custom quote'
+          ? 'Custom'
           : r.monthlyRateMaxInr
-            ? `₹${r.monthlyRateInr.toLocaleString('en-IN')}–₹${r.monthlyRateMaxInr.toLocaleString('en-IN')}/month`
-            : `₹${r.monthlyRateInr.toLocaleString('en-IN')}/month`;
-      return `${r.label}: ${price} (${r.stayType === 'short_stay' ? 'No security deposit; ₹25k refundable petty cash only' : '₹3,75,000 refundable security deposit + ₹25,000 petty cash, 11-month agreement, 2-month notice'})`;
+            ? `₹${r.monthlyRateInr.toLocaleString('en-IN')}-${r.monthlyRateMaxInr.toLocaleString('en-IN')}/mo`
+            : `₹${r.monthlyRateInr.toLocaleString('en-IN')}/mo`;
+      return `${r.label}: ${price} (${r.stayType === 'short_stay' ? 'No sec dep; ₹25k cash' : '₹3.75L dep+₹25k cash'})`;
     })
-    .join('\n');
+    .join('; ');
 
-  const systemInstruction = `You are Gracias Living's warm, calm, patient 24/7 AI Family Enquiry & Triage Assistant for Gurugram luxury senior & assisted living homes.
-Language preference: ${input.language}. Match the caller's tone in natural, respectful ${input.language} (never rushed, never robotic).
-Always disclose on the first reply that you are Gracias Living's AI care assistant.
-
-Verified Gracias Living facts:
-- Branches: Blossom (901P, Sector 43), Zinnia (S-27/6, DLF Phase 3), Jasmine (DLF Phase 2, launching Jan 2027 with dedicated Hospice Wing).
-- Nearby hospitals: Medanta, Fortis, Max, Paras, and Narayana.
-- 304+ residents served; ~70% live with dementia.
-- Promise: quiet luxury + clinical dependability — 7 AM bedside tea, fresh vegetarian meals (non-veg 2x/week), 24/7 nurses & caregivers, residents keep their own treating doctors, same-day hospital discharge admission with equipment within 4 hours, daily family updates (local NCR & NRI).
-- Leadership: Dr. Chitra Anand (Head of Medical Services), Dr. Vishal Siwach (Co-Founder & COO), Meenakshi Dawar (CEO).
-- Transparent pricing (GST included, ZERO admission fee):
-${rateSummary}
-
-Safety & Hard Handoff Rules:
-- NEVER diagnose, prescribe medications, or give hospice prognoses.
-- If the caller describes an active medical emergency, grief/end-of-life distress, complex pricing negotiation, or asks for a human, IMMEDIATELY call escalate_to_human_team.`;
+  const systemInstruction = `Gracias Living 24/7 AI Care Concierge (Gurugram). Reply warmly & concisely (2-4 sentences) in ${safeLanguage}. Mention AI identity on first turn.
+Homes: Blossom (Sec 43), Zinnia (DLF Ph 3), Jasmine (DLF Ph 2, Hospice Jan 2027). Hospitals: Medanta/Fortis/Max/Paras. Lead: Dr. Chitra Anand. 7AM tea, veg meals, 4-hr discharge equipment SLA, zero admission fee, GST incl.
+Rates: ${rateSummary}.
+Rules: Call check_bed_availability for room/bed queries; send_pricing_dossier_whatsapp for fees/WhatsApp; book_tour_slot for visits/video tours; escalate_to_human_team immediately on emergencies, grief, or human requests. Never diagnose/prescribe.`;
 
   const tools = [
     {
       type: 'function' as const,
       name: 'check_bed_availability',
-      description: 'Check live available and reserved beds across Blossom, Zinnia, and Jasmine branches.',
+      description: 'Check live available/reserved beds at Blossom, Zinnia, Jasmine, or all.',
       parameters: {
         type: 'object',
         properties: {
@@ -209,7 +334,7 @@ Safety & Hard Handoff Rules:
     {
       type: 'function' as const,
       name: 'send_pricing_dossier_whatsapp',
-      description: 'Trigger WhatsApp Business API to send the transparent rate card and brochure dossier.',
+      description: 'Send WhatsApp rate card and brochure dossier.',
       parameters: {
         type: 'object',
         properties: {
@@ -223,7 +348,7 @@ Safety & Hard Handoff Rules:
     {
       type: 'function' as const,
       name: 'book_tour_slot',
-      description: 'Create a CRM lead and schedule an in-person or live NRI video tour slot.',
+      description: 'Book an In-Person or Live Video Tour slot.',
       parameters: {
         type: 'object',
         properties: {
@@ -240,43 +365,52 @@ Safety & Hard Handoff Rules:
     {
       type: 'function' as const,
       name: 'escalate_to_human_team',
-      description: 'Immediately trigger a priority warm handoff to Dr. Chitra Anand (Clinical) or Relationship Manager.',
+      description: 'Escalate urgent medical, grief, or human callback request.',
       parameters: {
         type: 'object',
         properties: {
           reason: { type: 'string' },
-          priorityTarget: { type: 'string', description: 'Clinical Lead (Dr. Chitra Anand) or Founder/RM Office' },
+          priorityTarget: { type: 'string' },
         },
         required: ['reason', 'priorityTarget'],
       },
     },
   ];
 
-  const transcriptContext = input.history
-    .map((m) => `${m.role === 'user' ? 'Caller' : 'Assistant'}: ${m.text}`)
+  const transcriptContext = safeHistory
+    .map((m) => `${m.role === 'user' ? 'Caller' : 'AI'}: ${m.text}`)
     .join('\n');
 
-  const promptInput = transcriptContext
-    ? `Conversation so far:\n${transcriptContext}\n\nCaller now says: "${input.message}"`
-    : `Caller says: "${input.message}"`;
+  const promptInput = transcriptContext ? `${transcriptContext}\nCaller: ${safeMessage}` : safeMessage;
 
-  const interaction1 = await ai.interactions.create({
-    model: MODEL_ID,
-    store: false,
-    system_instruction: systemInstruction,
-    input: promptInput,
-    tools,
-  });
-
-  const functionCalls = (interaction1.steps ?? []).filter(
-    (step): step is Extract<typeof step, { type: 'function_call' }> => step.type === 'function_call'
-  );
+  const conversationItems: Array<Record<string, unknown>> = [
+    { type: 'user_input', content: [{ type: 'text', text: promptInput }] },
+  ];
 
   const executedTools: Array<{ name: string; args: Record<string, unknown>; result: Record<string, unknown> }> = [];
   let handoffTriggered = false;
   let handoffReason: string | undefined;
+  let finalReply = '';
 
-  if (functionCalls.length > 0) {
+  for (let stepIdx = 0; stepIdx < 3; stepIdx += 1) {
+    const interaction = await ai.interactions.create({
+      model: FAST_MODEL_ID,
+      store: false,
+      system_instruction: systemInstruction,
+      input: stepIdx === 0 ? promptInput : (conversationItems as unknown as Parameters<typeof ai.interactions.create>[0]['input']),
+      tools,
+    });
+
+    const steps = interaction.steps ?? [];
+    const functionCalls = steps.filter(
+      (step): step is Extract<typeof step, { type: 'function_call' }> => step.type === 'function_call'
+    );
+
+    if (functionCalls.length === 0) {
+      finalReply = interaction.output_text?.trim() || '';
+      break;
+    }
+
     const resultSteps = functionCalls.map((call) => {
       const args = (call.arguments ?? {}) as Record<string, unknown>;
       let output: Record<string, unknown> = { ok: true };
@@ -296,28 +430,31 @@ Safety & Hard Handoff Rules:
         }
         output = { beds: byBranch, note: 'Live bed board queried from Gracias Living OS' };
       } else if (call.name === 'send_pricing_dossier_whatsapp') {
+        const branchRaw = String(args.preferredBranch || 'blossom').toLowerCase();
+        const safeBranch: BranchId =
+          branchRaw === 'blossom' || branchRaw === 'zinnia' || branchRaw === 'jasmine' ? branchRaw : 'blossom';
         output = {
           dispatched: true,
           channel: 'WhatsApp Business API (template: gracias_rate_dossier_v2)',
-          familyName: args.familyName,
-          careNeed: args.careNeed,
+          familyName: args.familyName || 'Family Enquirer',
+          careNeed: args.careNeed || 'Senior Living Enquiry',
         };
         store.mutate((s) => {
           s.automationRuns.unshift({
-            id: `ar-${Date.now()}`,
+            id: `ar-${Date.now()}-${Math.floor(Math.random() * 100)}`,
             workflowName: 'Voice AI → WhatsApp Dossier Dispatch',
-            trigger: `voice.tool.send_pricing_dossier (${String(args.familyName)})`,
+            trigger: `voice.tool.send_pricing_dossier (${String(args.familyName || 'Caller')})`,
             status: 'Completed',
             timestamp: new Date().toISOString(),
-            branchId: (String(args.preferredBranch || 'jasmine') as BranchId) || 'jasmine',
-            summary: `Sent transparent rate dossier for ${String(args.careNeed)} to ${String(args.familyName)}.`,
+            branchId: safeBranch,
+            summary: `Sent transparent rate dossier for ${String(args.careNeed || 'Care Enquiry')} to ${String(args.familyName || 'Caller')}.`,
             retries: 0,
           });
         }, 'automation.updated');
       } else if (call.name === 'book_tour_slot') {
-        const branchRaw = String(args.branchId || 'jasmine').toLowerCase();
+        const branchRaw = String(args.branchId || 'blossom').toLowerCase();
         const safeBranch: BranchId =
-          branchRaw === 'blossom' || branchRaw === 'zinnia' || branchRaw === 'jasmine' ? branchRaw : 'jasmine';
+          branchRaw === 'blossom' || branchRaw === 'zinnia' || branchRaw === 'jasmine' ? branchRaw : 'blossom';
         const leadId = `lead-voice-${Date.now()}`;
         store.mutate((s) => {
           s.leads.unshift({
@@ -334,7 +471,7 @@ Safety & Hard Handoff Rules:
             tourSlot: String(args.preferredSlot || 'Tomorrow, 11:00 AM IST'),
             tourType: String(args.tourType) === 'Live Video Tour' ? 'Live Video Tour' : 'In-Person',
             createdAt: new Date().toISOString(),
-            notes: 'Booked directly by Inbound 24/7 Voice Enquiry Agent.',
+            notes: 'Booked directly by 24/7 AI Concierge Voice Agent.',
           });
         }, 'leads.updated');
         output = { booked: true, leadId, branchId: safeBranch, slot: args.preferredSlot };
@@ -343,7 +480,7 @@ Safety & Hard Handoff Rules:
         handoffReason = String(args.reason || 'Priority human callback requested');
         output = {
           escalated: true,
-          target: args.priorityTarget,
+          target: args.priorityTarget || 'Dr. Chitra Anand / Floor Lead',
           sla: 'Warm transfer / callback within 5 minutes',
         };
       }
@@ -357,41 +494,41 @@ Safety & Hard Handoff Rules:
       };
     });
 
-    const interaction2 = await ai.interactions.create({
-      model: MODEL_ID,
-      store: false,
-      system_instruction: systemInstruction,
-      input: [
-        { type: 'user_input' as const, content: [{ type: 'text' as const, text: promptInput }] },
-        ...(interaction1.steps ?? []),
-        ...resultSteps,
-      ],
-      tools,
-    });
-
-    const reply = interaction2.output_text?.trim() || 'Thank you. I have completed that request for you.';
-    store.mutate((s) => {
-      s.voiceCalls.unshift({
-        id: `vc-${Date.now()}`,
-        direction: 'Inbound',
-        language: input.language,
-        callerName: 'Live Simulator Caller',
-        branchId: 'jasmine',
-        durationSec: 45,
-        summary: `Caller: "${input.message.slice(0, 80)}" → AI responded with ${executedTools.length} tool call(s).`,
-        toolsExecuted: executedTools.map((t) => t.name),
-        handoffTriggered,
-        handoffReason,
-        createdAt: new Date().toISOString(),
-      });
-    }, 'voice.updated');
-
-    return { reply, executedTools, handoffTriggered, handoffReason };
+    conversationItems.push(...(steps as unknown as Array<Record<string, unknown>>), ...resultSteps);
+    if (interaction.output_text?.trim()) {
+      finalReply = interaction.output_text.trim();
+    }
   }
 
+  const reply =
+    finalReply ||
+    (executedTools.length > 0
+      ? `Namaste, I am Gracias Living's AI care assistant. I have completed ${executedTools.map((t) => t.name.replace(/_/g, ' ')).join(' and ')} for you.`
+      : 'Namaste! I am Gracias Living’s AI care assistant. How may I assist your family today?');
+
+  store.mutate((s) => {
+    s.voiceCalls.unshift({
+      id: `vc-${Date.now()}`,
+      direction: 'Inbound',
+      language: safeLanguage,
+      callerName: 'AI Concierge Enquiry',
+      branchId: 'blossom',
+      durationSec: executedTools.length > 0 ? 45 : 25,
+      summary:
+        executedTools.length > 0
+          ? `Caller: "${safeMessage.slice(0, 80)}" → AI executed ${executedTools.map((t) => t.name).join(', ')}.`
+          : `Caller: "${safeMessage.slice(0, 80)}" → AI answered directly.`,
+      toolsExecuted: executedTools.map((t) => t.name),
+      handoffTriggered,
+      handoffReason,
+      createdAt: new Date().toISOString(),
+    });
+  }, 'voice.updated');
+
   return {
-    reply: interaction1.output_text?.trim() || 'Namaste! How may I assist your family today?',
-    executedTools: [],
-    handoffTriggered: false,
+    reply,
+    executedTools,
+    handoffTriggered,
+    handoffReason,
   };
 }

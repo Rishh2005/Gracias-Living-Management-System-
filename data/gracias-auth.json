@@ -169,6 +169,286 @@
   ],
   "auditLogs": [
     {
+      "id": "sal-1798398982645-763",
+      "timestamp": "2026-12-27T19:16:22.645Z",
+      "userId": "usr-family",
+      "role": "family",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/family.ananya",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, l) → family"
+    },
+    {
+      "id": "sal-1798398900322-734",
+      "timestamp": "2026-12-27T19:15:00.322Z",
+      "userId": "usr-family",
+      "role": "family",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/family.ananya",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, l) → family"
+    },
+    {
+      "id": "sal-1798398897428-969",
+      "timestamp": "2026-12-27T19:14:57.428Z",
+      "userId": "nurse",
+      "role": "nurse",
+      "action": "VITALS_LOGGED",
+      "entity": "residents/res-mehta",
+      "ipAddress": "127.0.0.1",
+      "detail": "Mehta ji: BP 126/80, SpO2 97%"
+    },
+    {
+      "id": "sal-1798398895749-73",
+      "timestamp": "2026-12-27T19:14:55.749Z",
+      "userId": "usr-founder",
+      "role": "founder",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/founder.vishal",
+      "ipAddress": "103.183.227.178",
+      "detail": "Signed in via unified auth (Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36) → founder"
+    },
+    {
+      "id": "sal-1798398894395-465",
+      "timestamp": "2026-12-27T19:14:54.395Z",
+      "userId": "usr-nurse",
+      "role": "nurse",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/nurse.priya",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, l) → nurse"
+    },
+    {
+      "id": "sal-1798398879048-980",
+      "timestamp": "2026-12-27T19:14:39.049Z",
+      "userId": "usr-founder",
+      "role": "founder",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/founder.vishal",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, l) → founder"
+    },
+    {
+      "id": "sal-1798398847010-739",
+      "timestamp": "2026-12-27T19:14:07.010Z",
+      "userId": "usr-founder",
+      "role": "founder",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/founder.vishal",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, l) → founder"
+    },
+    {
+      "id": "sal-1798398760463-176",
+      "timestamp": "2026-12-27T19:12:40.463Z",
+      "userId": "nurse",
+      "role": "nurse",
+      "action": "VITALS_LOGGED",
+      "entity": "residents/res-mehta",
+      "ipAddress": "127.0.0.1",
+      "detail": "Mehta ji: BP 126/80, SpO2 97%"
+    },
+    {
+      "id": "sal-1798398758674-779",
+      "timestamp": "2026-12-27T19:12:38.674Z",
+      "userId": "usr-nurse",
+      "role": "nurse",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/nurse.priya",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, l) → nurse"
+    },
+    {
+      "id": "sal-1798398752784-253",
+      "timestamp": "2026-12-27T19:12:32.784Z",
+      "userId": "usr-founder",
+      "role": "founder",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/founder.vishal",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, l) → founder"
+    },
+    {
+      "id": "sal-1798398674469-832",
+      "timestamp": "2026-12-27T19:11:14.469Z",
+      "userId": "usr-1798369112878-557",
+      "role": "family",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/family.omgrishh",
+      "ipAddress": "103.183.227.178",
+      "detail": "Signed in via unified auth (Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36) → family"
+    },
+    {
+      "id": "sal-1798398485021-928",
+      "timestamp": "2026-12-27T19:08:05.021Z",
+      "userId": "usr-family",
+      "role": "family",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/family.ananya",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (node) → family"
+    },
+    {
+      "id": "sal-1798398484968-421",
+      "timestamp": "2026-12-27T19:08:04.968Z",
+      "userId": "usr-nurse",
+      "role": "nurse",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/nurse.priya",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (node) → nurse"
+    },
+    {
+      "id": "sal-1798398484884-273",
+      "timestamp": "2026-12-27T19:08:04.884Z",
+      "userId": "usr-founder",
+      "role": "founder",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/founder.vishal",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (node) → founder"
+    },
+    {
+      "id": "sal-1798398063144-786",
+      "timestamp": "2026-12-27T19:01:03.144Z",
+      "userId": "usr-family",
+      "role": "family",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/family.ananya",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (node) → family"
+    },
+    {
+      "id": "sal-1798398063083-755",
+      "timestamp": "2026-12-27T19:01:03.083Z",
+      "userId": "usr-nurse",
+      "role": "nurse",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/nurse.priya",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (node) → nurse"
+    },
+    {
+      "id": "sal-1798398062994-764",
+      "timestamp": "2026-12-27T19:01:02.994Z",
+      "userId": "usr-founder",
+      "role": "founder",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/founder.vishal",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (node) → founder"
+    },
+    {
+      "id": "sal-1798398053497-413",
+      "timestamp": "2026-12-27T19:00:53.497Z",
+      "userId": "usr-founder",
+      "role": "founder",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/founder.vishal",
+      "ipAddress": "103.183.227.178",
+      "detail": "Signed in via unified auth (Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36) → founder"
+    },
+    {
+      "id": "sal-1798397762700-414",
+      "timestamp": "2026-12-27T18:56:02.700Z",
+      "userId": "usr-family",
+      "role": "family",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/family.ananya",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (node) → family"
+    },
+    {
+      "id": "sal-1798397762622-535",
+      "timestamp": "2026-12-27T18:56:02.622Z",
+      "userId": "usr-nurse",
+      "role": "nurse",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/nurse.priya",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (node) → nurse"
+    },
+    {
+      "id": "sal-1798397762556-498",
+      "timestamp": "2026-12-27T18:56:02.556Z",
+      "userId": "usr-founder",
+      "role": "founder",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/founder.vishal",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (node) → founder"
+    },
+    {
+      "id": "sal-1798397754567-88",
+      "timestamp": "2026-12-27T18:55:54.567Z",
+      "userId": "usr-resident",
+      "role": "resident",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/resident.mehta",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (node) → resident"
+    },
+    {
+      "id": "sal-1798397754507-0",
+      "timestamp": "2026-12-27T18:55:54.507Z",
+      "userId": "usr-family",
+      "role": "family",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/family.ananya",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (node) → family"
+    },
+    {
+      "id": "sal-1798397754436-247",
+      "timestamp": "2026-12-27T18:55:54.436Z",
+      "userId": "usr-nurse",
+      "role": "nurse",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/nurse.priya",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (node) → nurse"
+    },
+    {
+      "id": "sal-1798397754384-480",
+      "timestamp": "2026-12-27T18:55:54.384Z",
+      "userId": "usr-founder",
+      "role": "founder",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/founder.vishal",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (node) → founder"
+    },
+    {
+      "id": "sal-1798397717518-279",
+      "timestamp": "2026-12-27T18:55:17.518Z",
+      "userId": "usr-family",
+      "role": "family",
+      "action": "LOGIN_FAILED",
+      "entity": "users/family.ananya",
+      "ipAddress": "127.0.0.1",
+      "detail": "Bad password (attempt 1/5)"
+    },
+    {
+      "id": "sal-1798397717457-527",
+      "timestamp": "2026-12-27T18:55:17.457Z",
+      "userId": "usr-nurse",
+      "role": "nurse",
+      "action": "LOGIN_FAILED",
+      "entity": "users/nurse.priya",
+      "ipAddress": "127.0.0.1",
+      "detail": "Bad password (attempt 1/5)"
+    },
+    {
+      "id": "sal-1798397496616-45",
+      "timestamp": "2026-12-27T18:51:36.616Z",
+      "userId": "usr-founder",
+      "role": "founder",
+      "action": "LOGIN_FAILED",
+      "entity": "users/founder.vishal",
+      "ipAddress": "127.0.0.1",
+      "detail": "Bad password (attempt 1/5)"
+    },
+    {
       "id": "sal-1798375799424-816",
       "timestamp": "2026-12-27T12:49:59.424Z",
       "userId": "usr-founder",

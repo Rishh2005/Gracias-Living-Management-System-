@@ -17,12 +17,20 @@ import {
 import { runHybridSearch } from './server/search.ts';
 import { automationDispatcher } from './server/automations.ts';
 import {
+  analyzeDiseasePatternWithGemini,
+  answerVoiceAssistantWithGemini,
   generateEmpatheticFamilyDigest,
+  isGeminiConfigured,
   parseReceiptWithGemini,
   parseVoiceNoteToStructuredJson,
   runInboundVoiceAgentTurn,
+  transcribeAudioWithGemini,
 } from './server/ai.ts';
-import { evaluateVitalsAnomaly, recommendCarePackageFromAssessment } from './src/lib/domainRules.ts';
+import {
+  computePettyCashLedger,
+  evaluateVitalsAnomaly,
+  recommendCarePackageFromAssessment,
+} from './src/lib/domainRules.ts';
 import { redactErrorForClient } from './src/lib/securityRules.ts';
 import type { AuthUser, PortalRole } from './src/lib/portalTypes.ts';
 
@@ -96,6 +104,7 @@ async function startServer() {
       supabase: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_ANON_KEY),
       elasticsearch: Boolean(process.env.ELASTICSEARCH_URL && process.env.ELASTICSEARCH_API_KEY),
       groq: isGroqConfigured(),
+      gemini: isGeminiConfigured(),
       resendEmail: Boolean(process.env.RESEND_API_KEY),
       whatsapp: Boolean(process.env.WHATSAPP_API_URL && process.env.WHATSAPP_API_TOKEN),
     });
@@ -271,7 +280,31 @@ async function startServer() {
     }
   });
 
-  // --- Groq AI & Whisper Voice Routes ---
+  // --- AI & Voice Routes (Fast low-token Gemini 3.5 Flash-Lite primary + Groq Llama 3.1/3.3 failover) ---
+  const preferGroq = process.env.AI_PROVIDER === 'groq';
+
+  async function withAiFailover<T>(groqTask: () => Promise<T>, geminiTask: () => Promise<T>): Promise<T> {
+    const canGroq = isGroqConfigured();
+    const canGemini = isGeminiConfigured();
+    if (preferGroq && canGroq) {
+      try {
+        return await groqTask();
+      } catch (err) {
+        if (canGemini) return await geminiTask();
+        throw err;
+      }
+    }
+    if (canGemini) {
+      try {
+        return await geminiTask();
+      } catch (err) {
+        if (canGroq) return await groqTask();
+        throw err;
+      }
+    }
+    return await groqTask();
+  }
+
   app.post('/api/groq/disease-pattern', requireAuth(['founder', 'nurse']), rateLimit(20, 60_000, 'groq'), async (req: AuthedRequest, res) => {
     const parsed = z.object({ residentId: z.string() }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Provide residentId.' });
@@ -280,7 +313,10 @@ async function startServer() {
     if (!resident) return res.status(404).json({ error: 'Resident not found.' });
     const history = st.vitals.filter((v) => v.residentId === resident.id);
     try {
-      const analysis = await analyzeDiseasePatternGroq(resident, history);
+      const analysis = await withAiFailover(
+        () => analyzeDiseasePatternGroq(resident, history),
+        () => analyzeDiseasePatternWithGemini(resident, history)
+      );
       res.json(analysis);
     } catch (err) {
       const status = (err as Error & { status?: number }).status || 502;
@@ -296,7 +332,10 @@ async function startServer() {
     }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Audio clip required.' });
     try {
-      const transcript = await transcribeAudioGroqWhisper(parsed.data.audioBase64, parsed.data.mimeType, parsed.data.language);
+      const transcript = await withAiFailover(
+        () => transcribeAudioGroqWhisper(parsed.data.audioBase64, parsed.data.mimeType, parsed.data.language),
+        () => transcribeAudioWithGemini(parsed.data.audioBase64, parsed.data.mimeType, parsed.data.language)
+      );
       res.json({ transcript });
     } catch (err) {
       const status = (err as Error & { status?: number }).status || 502;
@@ -308,7 +347,11 @@ async function startServer() {
     const parsed = z.object({ transcript: z.string().trim().min(3) }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Provide voice transcript.' });
     try {
-      const extracted = await extractVoiceLogGroq(parsed.data.transcript, store.getState().residents);
+      const residents = store.getState().residents;
+      const extracted = await withAiFailover(
+        () => extractVoiceLogGroq(parsed.data.transcript, residents),
+        () => parseVoiceNoteToStructuredJson(parsed.data.transcript, residents)
+      );
       res.json(extracted);
     } catch (err) {
       const status = (err as Error & { status?: number }).status || 502;
@@ -324,15 +367,25 @@ async function startServer() {
     if (!parsed.success) return res.status(400).json({ error: 'Please ask a question.' });
     const st = store.getState();
     const resMehta = st.residents.find((r) => r.id === (req.authUser?.linkedResidentId || 'res-mehta')) || st.residents[0];
-    const latestVital = st.vitals.filter((v) => v.residentId === resMehta.id).slice(-1)[0];
-    const context = `Resident: ${resMehta.fullName}, ${resMehta.branchId}, Room ${resMehta.roomNumber}. Favorite tea: ${resMehta.lifeStory.favoriteTea} at ${resMehta.lifeStory.teaTime}. Latest vitals: ${latestVital ? `BP ${latestVital.systolic}/${latestVital.diastolic}, SpO2 ${latestVital.spo2}%` : 'steady'}. Rates: Twin ₹69,000, Single ₹95,500, Double ₹1,35,900, Palliative ₹1,35,900–₹1,58,500, Stroke Rehab ₹1,58,500 (GST incl., ₹0 admission fee).`;
+    const latestVital = st.vitals.filter((v) => v.residentId === resMehta.id && !v.heldForClinician).slice(-1)[0];
+    const context = `${resMehta.preferredName}, ${resMehta.branchId} Rm ${resMehta.roomNumber}; tea: ${resMehta.lifeStory.favoriteTea} (${resMehta.lifeStory.teaTime}); music: ${resMehta.lifeStory.calmingMusic}; vitals: ${latestVital ? `BP ${latestVital.systolic}/${latestVital.diastolic}, SpO2 ${latestVital.spo2}%` : 'steady'}; rates: Twin ₹69k, Single ₹95.5k, Double ₹135.9k, Rehab/Palliative ₹135.9k-158.5k (GST incl, ₹0 admission fee).`;
     try {
-      const out = await answerVoiceAssistantGroq({
-        question: parsed.data.question,
-        role: req.authUser?.role || 'family',
-        lang: parsed.data.lang,
-        context,
-      });
+      const out = await withAiFailover(
+        () =>
+          answerVoiceAssistantGroq({
+            question: parsed.data.question,
+            role: req.authUser?.role || 'family',
+            lang: parsed.data.lang,
+            context,
+          }),
+        () =>
+          answerVoiceAssistantWithGemini({
+            question: parsed.data.question,
+            role: req.authUser?.role || 'family',
+            lang: parsed.data.lang,
+            context,
+          })
+      );
       res.json(out);
     } catch (err) {
       const status = (err as Error & { status?: number }).status || 502;
@@ -347,38 +400,127 @@ async function startServer() {
     const resident = st.residents.find((r) => r.id === parsed.data.residentId);
     if (!resident) return res.status(404).json({ error: 'Resident not found.' });
     const latest = st.vitals.filter((v) => v.residentId === resident.id).slice(-1)[0];
+    const held = Boolean(latest?.heldForClinician);
     try {
-      const text = await draftFamilyDigestGroq({
-        resident,
-        rawNotes: parsed.data.rawNotes,
-        heldForClinician: Boolean(latest?.heldForClinician),
-      });
-      res.json({ text, heldForClinician: Boolean(latest?.heldForClinician) });
+      const text = await withAiFailover(
+        () => draftFamilyDigestGroq({ resident, rawNotes: parsed.data.rawNotes, heldForClinician: held }),
+        async () => {
+          const out = await generateEmpatheticFamilyDigest({
+            resident,
+            rawNotes: parsed.data.rawNotes,
+            latestVitalsSummary: latest ? `BP ${latest.systolic}/${latest.diastolic}, SpO2 ${latest.spo2}%` : 'Steady',
+            heldForClinician: held,
+          });
+          return out.digestText;
+        }
+      );
+      res.json({ text, heldForClinician: held });
     } catch (err) {
       const status = (err as Error & { status?: number }).status || 502;
       res.status(status).json({ error: status === 503 ? (err as Error).message : redactErrorForClient(err) });
     }
   });
 
-  // --- Automation Triggers (Email + WhatsApp + Retry Logs) ---
+  // --- Automation Rules & Triggers (Email + WhatsApp + Retry Logs + Safety Gate) ---
+  app.get('/api/automations/rules', requireAuth(['founder']), (_req, res) => {
+    res.json({
+      rules: automationDispatcher.getRules(),
+      logs: automationDispatcher.getLogs(),
+      automationRuns: store.getState().automationRuns,
+    });
+  });
+
+  app.post('/api/automations/rules/:id/toggle', requireAuth(['founder']), (req, res) => {
+    const updated = automationDispatcher.toggleRule(req.params.id);
+    if (!updated) return res.status(404).json({ error: 'Automation rule not found.' });
+    res.json({ rule: updated, rules: automationDispatcher.getRules() });
+  });
+
   app.post('/api/automations/daily-digest', requireAuth(['founder']), async (req, res) => {
     const appUrl = process.env.APP_URL || `http://localhost:${PORT}`;
     const idempotencyKey = typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'] : undefined;
     const logs = await automationDispatcher.runDailyDigestBatch(store.getState(), appUrl, idempotencyKey);
-    store.emit('automation.updated', { count: logs.length });
-    res.json({ logs });
+    const heldCount = logs.filter((l) => l.status === 'held_safety_gate').length;
+    const nextState = store.mutate((s) => {
+      s.automationRuns.unshift({
+        id: `ar-${Date.now()}`,
+        workflowName: 'Daily Family Digest Batch (AI + Safety Gate)',
+        trigger: 'founder.manual_or_19_00_ist',
+        status: heldCount > 0 ? 'Awaiting Approval' : 'Completed',
+        timestamp: new Date().toISOString(),
+        summary: `Dispatched ${logs.length - heldCount} empathetic digest(s); held ${heldCount} abnormal vital reading(s) for clinician review.`,
+        retries: 0,
+      });
+    }, 'automation.updated');
+    res.json({ logs, rules: automationDispatcher.getRules(), state: nextState });
   });
 
   app.post('/api/automations/low-petty-cash', requireAuth(['founder']), async (_req, res) => {
     const logs = await automationDispatcher.runLowPettyCashAlerts(store.getState());
-    store.emit('automation.updated', { count: logs.length });
-    res.json({ logs });
+    const nextState = store.mutate((s) => {
+      s.automationRuns.unshift({
+        id: `ar-${Date.now()}`,
+        workflowName: 'Petty Cash Balance Sweep (< ₹5,000)',
+        trigger: 'founder.petty_cash_threshold_check',
+        status: 'Completed',
+        timestamp: new Date().toISOString(),
+        summary:
+          logs.length > 0
+            ? `Sent ${logs.length} low-balance top-up alert(s) with UPI link.`
+            : 'All resident ₹25,000 petty cash ledgers remain above ₹5,000.',
+        retries: 0,
+      });
+    }, 'automation.updated');
+    res.json({ logs, rules: automationDispatcher.getRules(), state: nextState });
   });
 
-  app.post('/api/automations/equipment-sla', requireAuth(['founder']), async (_req, res) => {
-    const logs = await automationDispatcher.runEquipmentSlaFanout('Sudha Agarwal', 'Jasmine (DLF Phase 2)');
-    store.emit('automation.updated', { count: logs.length });
-    res.json({ logs });
+  app.post('/api/automations/equipment-sla', requireAuth(['founder']), async (req, res) => {
+    const residentName = String(req.body?.residentName || 'Sudha Agarwal');
+    const branchName = String(req.body?.branchName || 'Jasmine (DLF Phase 2)');
+    const logs = await automationDispatcher.runEquipmentSlaFanout(residentName, branchName);
+    const nextState = store.mutate((s) => {
+      s.automationRuns.unshift({
+        id: `ar-${Date.now()}`,
+        workflowName: '4-Hr Hospital Discharge Equipment Fan-Out',
+        trigger: 'admission.same_day_discharge',
+        status: 'Completed',
+        timestamp: new Date().toISOString(),
+        branchId: 'jasmine',
+        summary: `Alerted Branch Manager, Housekeeping, Clinical Lead, and Equipment Vendor for ${residentName}.`,
+        retries: 0,
+      });
+    }, 'automation.updated');
+    res.json({ logs, rules: automationDispatcher.getRules(), state: nextState });
+  });
+
+  app.post('/api/automations/doctor-weekly', requireAuth(['founder']), async (req, res) => {
+    const st = store.getState();
+    const resId = String(req.body?.residentId || st.residents[0]?.id || 'res-mehta');
+    const resident = st.residents.find((r) => r.id === resId) || st.residents[0];
+    if (!resident) return res.status(404).json({ error: 'Resident not found.' });
+    const appUrl = process.env.APP_URL || `http://localhost:${PORT}`;
+    const { token, expiresAt } = store.createDoctorLink(resident.id, 'Weekly Automation', 72);
+    const shareUrl = `${appUrl}/?doctorToken=${token}`;
+    const entry = await automationDispatcher.runWeeklyDoctorSummary(
+      resident,
+      st.vitals.filter((v) => v.residentId === resident.id),
+      st.marItems.filter((m) => m.residentId === resident.id),
+      shareUrl,
+      expiresAt
+    );
+    const nextState = store.mutate((s) => {
+      s.automationRuns.unshift({
+        id: `ar-${Date.now()}`,
+        workflowName: 'Weekly Treating Doctor Magic-Link Summary',
+        trigger: 'cron.sunday_09_00_ist',
+        status: 'Completed',
+        timestamp: new Date().toISOString(),
+        branchId: resident.branchId,
+        summary: `Minted 72h link and emailed 14-day summary for ${resident.preferredName} to ${resident.treatingDoctor.name}.`,
+        retries: 0,
+      });
+    }, 'automation.updated');
+    res.json({ logs: [entry], shareUrl, rules: automationDispatcher.getRules(), state: nextState });
   });
 
   // --- Real-Time SSE stream ---
@@ -446,7 +588,7 @@ async function startServer() {
     res.json(next);
   });
 
-  app.post('/api/leads', (req, res) => {
+  app.post('/api/leads', async (req, res) => {
     const schema = z.object({
       familyName: z.string().min(2),
       elderName: z.string().min(2),
@@ -472,7 +614,7 @@ async function startServer() {
       rateCards: store.getState().rateCards,
     });
     const leadId = `lead-${Date.now()}`;
-    const next = store.mutate((s) => {
+    let next = store.mutate((s) => {
       s.leads.unshift({
         id: leadId,
         familyName: d.familyName,
@@ -489,7 +631,52 @@ async function startServer() {
         createdAt: new Date().toISOString(),
         notes: d.notes,
       });
+
+      // Event-driven automation: Immediate Hospital Discharge auto-creates a 4-hr Equipment SLA record
+      if (d.urgency === 'Immediate Hospital Discharge') {
+        s.equipmentRequests.unshift({
+          id: `eq-${Date.now()}`,
+          residentOrLeadName: d.elderName,
+          branchId: d.preferredBranch,
+          roomNumber: d.preferredBranch === 'blossom' ? '301' : d.preferredBranch === 'zinnia' ? '202' : '201',
+          items: ['5L Oxygen Concentrator', 'Motorized Hospital Bed', 'Air Mattress'],
+          vendor: 'LifeCare MedEquip Gurugram',
+          requestedAt: new Date().toISOString(),
+          slaMinutes: 240,
+          status: 'Ordered',
+          checklistCompleted: {
+            dischargeSummary: false,
+            idVerification: false,
+            eSignAgreement: false,
+            depositConfirmed: false,
+            lifeStoryCollected: false,
+          },
+        });
+      }
     }, 'leads.updated');
+
+    if (d.urgency === 'Immediate Hospital Discharge' && automationDispatcher.isRuleEnabled('rule-equipment-sla')) {
+      const branchLabel =
+        d.preferredBranch === 'blossom'
+          ? 'Blossom (Sec 43)'
+          : d.preferredBranch === 'zinnia'
+            ? 'Zinnia (DLF Phase 3)'
+            : 'Jasmine (DLF Phase 2)';
+      await automationDispatcher.runEquipmentSlaFanout(d.elderName, branchLabel);
+      next = store.mutate((s) => {
+        s.automationRuns.unshift({
+          id: `ar-${Date.now()}`,
+          workflowName: 'Auto 4-Hr Equipment SLA Fan-Out',
+          trigger: `lead.hospital_discharge (${d.elderName})`,
+          status: 'Completed',
+          timestamp: new Date().toISOString(),
+          branchId: d.preferredBranch,
+          summary: `Auto-dispatched 4-party Equipment SLA alert for immediate hospital discharge (${d.elderName}).`,
+          retries: 0,
+        });
+      }, 'automation.updated');
+    }
+
     res.status(201).json({ leadId, state: next });
   });
 
@@ -517,7 +704,25 @@ async function startServer() {
     res.json(next);
   });
 
-  app.post('/api/vitals', (req: AuthedRequest, res) => {
+  app.patch('/api/equipment/:id', (req, res) => {
+    const parsed = z.object({
+      status: z.enum(['Ordered', 'Dispatched', 'Installed', 'Breached']).optional(),
+      checklistKey: z.enum(['dischargeSummary', 'idVerification', 'eSignAgreement', 'depositConfirmed', 'lifeStoryCollected']).optional(),
+      checklistValue: z.boolean().optional(),
+    }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid equipment update.' });
+    const next = store.mutate((s) => {
+      const eq = s.equipmentRequests.find((e) => e.id === req.params.id);
+      if (!eq) return;
+      if (parsed.data.status) eq.status = parsed.data.status;
+      if (parsed.data.checklistKey && parsed.data.checklistValue !== undefined) {
+        eq.checklistCompleted[parsed.data.checklistKey] = parsed.data.checklistValue;
+      }
+    }, 'equipment.updated');
+    res.json(next);
+  });
+
+  app.post('/api/vitals', async (req: AuthedRequest, res) => {
     const schema = z.object({
       residentId: z.string(),
       systolic: z.number().min(50).max(260),
@@ -537,7 +742,7 @@ async function startServer() {
     const resident = store.getState().residents.find((r) => r.id === d.residentId);
     if (!resident) return res.status(404).json({ error: 'Resident not found.' });
     const anomaly = evaluateVitalsAnomaly(d, resident.baselineVitals);
-    const next = store.mutate((s) => {
+    let next = store.mutate((s) => {
       s.vitals.push({
         id: `vit-${Date.now()}`,
         residentId: d.residentId,
@@ -555,6 +760,24 @@ async function startServer() {
         anomalyReason: anomaly.isAnomalous ? anomaly.reasons.join(' · ') : undefined,
       });
     }, 'vitals.updated');
+
+    // Event-driven safety gate alert if vitals are anomalous
+    if (anomaly.isAnomalous && automationDispatcher.isRuleEnabled('rule-safety-hold')) {
+      await automationDispatcher.runSafetyHoldAlert(resident, anomaly.reasons);
+      next = store.mutate((s) => {
+        s.automationRuns.unshift({
+          id: `ar-${Date.now()}`,
+          workflowName: 'Auto Safety Gate Hold Alert',
+          trigger: `vitals.anomaly (${resident.preferredName})`,
+          status: 'Awaiting Approval',
+          timestamp: new Date().toISOString(),
+          branchId: resident.branchId,
+          summary: `Held reading for Dr. Chitra Anand: ${anomaly.reasons.join(' · ')}`,
+          retries: 0,
+        });
+      }, 'automation.updated');
+    }
+
     authEngine.recordAudit({
       userId: req.authUser?.id || 'nurse',
       role: req.authUser?.role || 'nurse',
@@ -590,7 +813,48 @@ async function startServer() {
     res.json(next);
   });
 
-  app.post('/api/expenses', (req, res) => {
+  app.post('/api/timeline', requireAuth(['nurse', 'founder']), (req: AuthedRequest, res) => {
+    const parsed = z.object({
+      residentId: z.string().min(1),
+      title: z.string().trim().min(2).max(120),
+      detail: z.string().trim().min(4).max(1200),
+      category: z.enum(['tea', 'meal', 'medication', 'physio', 'vitals', 'activity', 'doctor', 'hospice']).default('activity'),
+      approvedForFamily: z.boolean().default(true),
+    }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid timeline entry.' });
+    const resident = store.getState().residents.find((r) => r.id === parsed.data.residentId);
+    if (!resident) return res.status(404).json({ error: 'Resident not found.' });
+    const latest = store.getState().vitals.filter((v) => v.residentId === resident.id).slice(-1)[0];
+    const safetyApproved = parsed.data.approvedForFamily && !latest?.heldForClinician;
+    const nowTime = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
+    const next = store.mutate((s) => {
+      s.timeline.unshift({
+        id: `tl-${Date.now()}`,
+        residentId: resident.id,
+        time: nowTime,
+        category: parsed.data.category,
+        title: parsed.data.title,
+        detail: parsed.data.detail,
+        completed: true,
+        approvedForFamily: safetyApproved,
+      });
+      s.automationRuns.unshift({
+        id: `ar-${Date.now()}`,
+        workflowName: 'Nurse → AI Family Timeline Digest',
+        trigger: `nurse.digest_publish (${resident.preferredName})`,
+        status: safetyApproved ? 'Completed' : 'Awaiting Approval',
+        timestamp: new Date().toISOString(),
+        branchId: resident.branchId,
+        summary: safetyApproved
+          ? `Published evening update to ${resident.preferredName}'s Family Portal.`
+          : `Saved internally — held from Family Portal pending clinician vitals review.`,
+        retries: 0,
+      });
+    }, 'timeline.updated');
+    res.status(201).json({ state: next, heldForClinician: Boolean(latest?.heldForClinician) });
+  });
+
+  app.post('/api/expenses', async (req, res) => {
     const schema = z.object({
       residentId: z.string(),
       vendor: z.string().min(2),
@@ -601,12 +865,13 @@ async function startServer() {
       status: z.enum(['Approved', 'Pending Review', 'Rejected']).default('Pending Review'),
       source: z.enum(['OCR', 'Manual', 'Voice']).default('OCR'),
       date: z.string().optional(),
+      receiptSummary: z.string().optional(),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Invalid expense.' });
     const resident = store.getState().residents.find((r) => r.id === parsed.data.residentId);
     if (!resident) return res.status(404).json({ error: 'Resident not found.' });
-    const next = store.mutate((s) => {
+    let next = store.mutate((s) => {
       s.expenses.unshift({
         id: `exp-${Date.now()}`,
         branchId: resident.branchId,
@@ -614,17 +879,81 @@ async function startServer() {
         ...parsed.data,
       });
     }, 'expenses.updated');
+
+    // Event-driven low petty cash automation check
+    if (parsed.data.status === 'Approved') {
+      const ledger = computePettyCashLedger(
+        resident.pettyCashOpeningInr,
+        next.expenses.filter((e) => e.residentId === resident.id)
+      );
+      if (ledger.isLowBalance && automationDispatcher.isRuleEnabled('rule-petty-cash')) {
+        const sent = await automationDispatcher.runLowPettyCashAlerts(next, resident.id);
+        if (sent.length > 0) {
+          next = store.mutate((s) => {
+            s.automationRuns.unshift({
+              id: `ar-${Date.now()}`,
+              workflowName: 'Auto Low Petty Cash Alert (< ₹5,000)',
+              trigger: `expense.approved (${resident.preferredName})`,
+              status: 'Completed',
+              timestamp: new Date().toISOString(),
+              branchId: resident.branchId,
+              summary: `Auto-dispatched low-balance WhatsApp top-up link for ${resident.preferredName}.`,
+              retries: 0,
+            });
+          }, 'automation.updated');
+        }
+      }
+    }
     res.status(201).json(next);
   });
 
-  app.patch('/api/expenses/:id/status', (req, res) => {
+  app.patch('/api/expenses/:id/status', async (req, res) => {
     const parsed = z.object({ status: z.enum(['Approved', 'Pending Review', 'Rejected']) }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: 'Invalid status.' });
-    const next = store.mutate((s) => {
+    let targetResidentId: string | null = null;
+    let next = store.mutate((s) => {
       const e = s.expenses.find((x) => x.id === req.params.id);
-      if (e) e.status = parsed.data.status;
+      if (e) {
+        e.status = parsed.data.status;
+        targetResidentId = e.residentId;
+      }
     }, 'expenses.updated');
+
+    if (parsed.data.status === 'Approved' && targetResidentId) {
+      const resident = next.residents.find((r) => r.id === targetResidentId);
+      if (resident && automationDispatcher.isRuleEnabled('rule-petty-cash')) {
+        const ledger = computePettyCashLedger(
+          resident.pettyCashOpeningInr,
+          next.expenses.filter((e) => e.residentId === resident.id)
+        );
+        if (ledger.isLowBalance) {
+          await automationDispatcher.runLowPettyCashAlerts(next, resident.id);
+        }
+      }
+    }
     res.json(next);
+  });
+
+  app.post('/api/hospice-logs', (req, res) => {
+    const parsed = z.object({
+      residentId: z.string().min(1),
+      painScore: z.number().min(0).max(10),
+      comfortScore: z.number().min(0).max(10),
+      breathingCalm: z.boolean().default(true),
+      prayerPreference: z.string().default(''),
+      homeFoodNote: z.string().default(''),
+      overnightPassHolder: z.string().optional(),
+      notes: z.string().trim().min(2),
+    }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid comfort check-in.' });
+    const next = store.mutate((s) => {
+      s.hospiceLogs.unshift({
+        id: `hl-${Date.now()}`,
+        recordedAt: new Date().toISOString(),
+        ...parsed.data,
+      });
+    }, 'hospice.updated');
+    res.status(201).json(next);
   });
 
   app.patch('/api/consents/:id', (req: AuthedRequest, res) => {
@@ -751,7 +1080,8 @@ async function startServer() {
   });
   app.post('/api/ai/voice-agent', async (req, res) => {
     try {
-      res.json(await runInboundVoiceAgentTurn(req.body || { message: '', language: 'Hinglish', history: [] }));
+      const out = await runInboundVoiceAgentTurn(req.body || { message: '', language: 'Hinglish', history: [] });
+      res.json({ ...out, state: store.getState() });
     } catch (err) {
       res.status(502).json({ error: redactErrorForClient(err) });
     }

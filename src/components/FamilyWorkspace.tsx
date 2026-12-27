@@ -12,7 +12,7 @@ export function FamilyWorkspace({
   state: AppStatePayload;
   onStateChange: (next: AppStatePayload) => void;
 }) {
-  const { token, user, lang, speakText, logout, logoutAll, navigate } = useApp();
+  const { token, user, lang, speakText, logout, logoutAll, navigate, integrations } = useApp();
   const [question, setQuestion] = useState('');
   const [reply, setReply] = useState<string | null>(null);
   const [askError, setAskError] = useState<string | null>(null);
@@ -30,20 +30,25 @@ export function FamilyWorkspace({
     speakText(lang === 'hi' ? summaryHi : summaryEn, lang);
   };
 
-  const handleAskAssistant = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!token || !question.trim()) return;
+  const askPrompt = async (text: string) => {
+    if (!token || !text.trim()) return;
+    setQuestion(text);
     setAsking(true);
     setAskError(null);
     setReply(null);
     try {
-      const res = await groqAssistantApi(token, question, lang);
+      const res = await groqAssistantApi(token, text, lang);
       setReply(res.reply);
     } catch (err) {
       setAskError(err instanceof Error ? err.message : 'Assistant unavailable right now');
     } finally {
       setAsking(false);
     }
+  };
+
+  const handleAskAssistant = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await askPrompt(question);
   };
 
   const handleResendVerification = async () => {
@@ -165,7 +170,34 @@ export function FamilyWorkspace({
                 {lang === 'hi' ? 'ग्रासियास केयर सहायक से पूछें' : 'Ask Gracias Care Assistant'}
               </h2>
             </div>
-            <span className="text-xs text-stone-500">Groq openai/gpt-oss-20b · Verified Home Context</span>
+            <span className="text-xs text-stone-500">
+              {integrations.gemini ? 'Gemini Flash-Lite' : integrations.groq ? 'Groq Llama' : 'AI Care'} · Verified Home Context
+            </span>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {(lang === 'hi'
+              ? [
+                  'सुबह की चाय और दिनचर्या कैसी रही?',
+                  'नवीनतम सत्यापित वाइटल्स क्या हैं?',
+                  'मासिक शुल्क और जमा राशि क्या है?',
+                ]
+              : [
+                  'What tea & routine does he enjoy?',
+                  'What are the latest verified vitals?',
+                  'Share room rates & deposit terms',
+                ]
+            ).map((chip) => (
+              <button
+                key={chip}
+                type="button"
+                disabled={asking}
+                onClick={() => askPrompt(chip)}
+                className="px-2.5 py-1 rounded-lg bg-[#faf8f4] border border-stone-300 hover:border-sage-600 text-xs text-stone-700 cursor-pointer disabled:opacity-50"
+              >
+                {chip}
+              </button>
+            ))}
           </div>
 
           <form onSubmit={handleAskAssistant} className="flex flex-col sm:flex-row gap-2">

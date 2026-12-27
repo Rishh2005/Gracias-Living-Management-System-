@@ -15,6 +15,7 @@ export function ResidentWorkspace({ state }: { state: AppStatePayload }) {
   const [question, setQuestion] = useState('');
   const [reply, setReply] = useState<string | null>(null);
   const [askError, setAskError] = useState<string | null>(null);
+  const [asking, setAsking] = useState(false);
 
   const resident = state.residents[0];
   const name = resident?.preferredName || user?.fullName || 'Mehta ji';
@@ -42,18 +43,26 @@ export function ResidentWorkspace({ state }: { state: AppStatePayload }) {
     speakText(lang === 'hi' ? textHi : textEn, lang);
   };
 
-  const handleAsk = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!token || !question.trim()) return;
+  const askQuestion = async (text: string) => {
+    if (!token || !text.trim() || asking) return;
+    setQuestion(text);
+    setAsking(true);
     setAskError(null);
     setReply(null);
     try {
-      const res = await groqAssistantApi(token, question, lang);
+      const res = await groqAssistantApi(token, text, lang);
       setReply(res.reply);
       speakText(res.reply, lang);
     } catch (err) {
       setAskError(err instanceof Error ? err.message : 'Unable to connect right now');
+    } finally {
+      setAsking(false);
     }
+  };
+
+  const handleAsk = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await askQuestion(question);
   };
 
   return (
@@ -183,8 +192,24 @@ export function ResidentWorkspace({ state }: { state: AppStatePayload }) {
         {voiceOpen && (
           <form onSubmit={handleAsk} className="rounded-3xl border-2 border-stone-900 p-5 space-y-3 bg-white">
             <label className="block text-lg font-bold">
-              {lang === 'hi' ? 'अपना सवाल लिखें या बोलें' : 'Ask our Care Assistant'}
+              {lang === 'hi' ? 'अपना सवाल लिखें या चुनें' : 'Ask our Care Assistant'}
             </label>
+            <div className="flex flex-wrap gap-2">
+              {(lang === 'hi'
+                ? ['शाम की चाय कितने बजे है?', 'आज का संगीत और कमरा नंबर क्या है?']
+                : ['When is evening tea?', 'What music & tea do I enjoy?']
+              ).map((chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  disabled={asking}
+                  onClick={() => askQuestion(chip)}
+                  className="px-3.5 py-2 rounded-xl border-2 border-stone-700 bg-stone-50 text-base font-semibold cursor-pointer"
+                >
+                  {chip}
+                </button>
+              ))}
+            </div>
             <input
               type="text"
               value={question}
@@ -194,9 +219,16 @@ export function ResidentWorkspace({ state }: { state: AppStatePayload }) {
             />
             <button
               type="submit"
-              className="w-full min-h-[56px] rounded-2xl bg-sage-700 text-white text-lg font-bold cursor-pointer"
+              disabled={asking || !question.trim()}
+              className="w-full min-h-[56px] rounded-2xl bg-sage-700 text-white text-lg font-bold cursor-pointer disabled:opacity-60"
             >
-              {lang === 'hi' ? 'उत्तर सुनें' : 'Get Spoken Answer'}
+              {asking
+                ? lang === 'hi'
+                  ? 'सोच रहे हैं…'
+                  : 'Getting Answer…'
+                : lang === 'hi'
+                  ? 'उत्तर सुनें'
+                  : 'Get Spoken Answer'}
             </button>
             {askError && <div className="text-sm text-amber-900 bg-amber-50 p-3 rounded-xl border border-amber-300">{askError}</div>}
             {reply && <div className="text-lg text-stone-950 bg-sage-50 p-4 rounded-2xl border border-sage-300">{reply}</div>}

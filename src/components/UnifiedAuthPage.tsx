@@ -11,6 +11,7 @@ import {
 import type { PortalRole } from '../lib/portalTypes';
 import { buildFamilyUsernameFromResidence, isValidGmailAddress } from '../lib/securityRules';
 import heroBlossom from '../assets/images/hero_blossom_residence_1798366747022.jpg';
+import gardenMorningTea from '../assets/images/garden_morning_tea_1798366748891.jpg';
 
 type AuthMode = 'login' | 'signup' | 'forgot';
 
@@ -124,9 +125,23 @@ export function UnifiedAuthPage() {
   };
 
   return (
-    <main className="min-h-[calc(100vh-44px)] bg-[#f8f7f4] text-stone-900 flex flex-col justify-start sm:justify-center">
-      <div className="max-w-5xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-10">
-        <div className="grid grid-cols-1 lg:grid-cols-12 rounded-2xl sm:rounded-3xl overflow-hidden border border-stone-200 bg-white shadow-sm">
+    <main className="relative overflow-hidden min-h-[calc(100vh-44px)] bg-[#f8f7f4] text-stone-900 flex flex-col justify-start sm:justify-center">
+      {/* Blurred slow-motion garden morning tea backdrop matching quiet-luxury sage/ivory theme */}
+      <div
+        aria-hidden="true"
+        className="auth-ambient-backdrop pointer-events-none absolute inset-0 overflow-hidden"
+      >
+        <img
+          src={gardenMorningTea}
+          alt=""
+          className="auth-ambient-motion w-full h-full object-cover blur-[10px] opacity-60 scale-110"
+        />
+        <div className="auth-sunbeam absolute inset-0" />
+        <div className="absolute inset-0 bg-gradient-to-br from-[#f8f7f4]/78 via-[#f4f7f5]/68 to-[#e6ede8]/80" />
+      </div>
+
+      <div className="relative z-10 max-w-5xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-10">
+        <div className="grid grid-cols-1 lg:grid-cols-12 rounded-2xl sm:rounded-3xl overflow-hidden border border-white/80 bg-white/95 backdrop-blur-md shadow-xl shadow-stone-900/10">
           {/* Left Visual Column — Quiet Luxury Brand Frame */}
           <div className="hidden lg:flex lg:col-span-6 relative bg-stone-900 min-h-[560px]">
             <img

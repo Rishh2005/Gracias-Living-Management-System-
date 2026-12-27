@@ -3,6 +3,7 @@ import {
   Activity,
   BedDouble,
   BookOpen,
+  Bot,
   Download,
   LogOut,
   Mail,
@@ -14,16 +15,19 @@ import {
   Sparkles,
   Wallet,
   X,
+  Zap,
 } from 'lucide-react';
 import type { AppStatePayload, BranchId } from '../types';
-import type { DiseasePatternResult, NotificationLog } from '../lib/portalTypes';
+import type { AutomationRuleConfig, DiseasePatternResult, NotificationLog } from '../lib/portalTypes';
 import { useApp } from '../contexts/AppContext';
 import {
   downloadAuditCsv,
+  fetchAutomationRules,
   fetchFounderSecurity,
   freezeFounderAccount,
   groqDiseasePatternApi,
   revokeFounderSession,
+  toggleAutomationRule,
   triggerAutomation,
   type FounderSecuritySnapshot,
 } from '../lib/portalApi';
@@ -34,11 +38,13 @@ import { RmBedBoardView } from './RmBedBoardView';
 import { FinanceView } from './FinanceView';
 import { BlueprintView } from './BlueprintView';
 import { AssessmentModal } from './AssessmentModal';
+import { VoiceConciergePanel } from './VoiceConciergePanel';
 
-type FounderTab = 'command' | 'executive' | 'rm' | 'finance' | 'security' | 'blueprint';
+type FounderTab = 'command' | 'ai' | 'executive' | 'rm' | 'finance' | 'security' | 'blueprint';
 
 const NAV_TABS: Array<{ id: FounderTab; label: string; icon: typeof Activity }> = [
   { id: 'command', label: 'Live Command', icon: Activity },
+  { id: 'ai', label: 'AI & Rules', icon: Bot },
   { id: 'executive', label: 'Executive KPIs', icon: Sparkles },
   { id: 'rm', label: 'Beds & CRM', icon: BedDouble },
   { id: 'finance', label: 'Finance & Cash', icon: Wallet },
@@ -74,6 +80,7 @@ export function FounderWorkspace({
 
   // Automations
   const [autoLogs, setAutoLogs] = useState<NotificationLog[]>([]);
+  const [autoRules, setAutoRules] = useState<AutomationRuleConfig[]>([]);
   const [autoBusy, setAutoBusy] = useState<string | null>(null);
   const [previewLog, setPreviewLog] = useState<NotificationLog | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -81,10 +88,16 @@ export function FounderWorkspace({
   const loadSecurity = useCallback(async () => {
     if (!token) return;
     try {
-      const snap = await fetchFounderSecurity(token);
+      const [snap, autoSnap] = await Promise.all([
+        fetchFounderSecurity(token),
+        fetchAutomationRules(token),
+      ]);
       setSecurity(snap);
       if (snap.notificationLogs.length > 0) {
         setAutoLogs(snap.notificationLogs);
+      }
+      if (autoSnap.rules.length > 0) {
+        setAutoRules(autoSnap.rules);
       }
     } catch {
       // ignore
@@ -129,18 +142,39 @@ export function FounderWorkspace({
     }
   };
 
-  const handleTriggerAutomation = async (kind: 'daily-digest' | 'low-petty-cash' | 'equipment-sla') => {
+  const handleTriggerAutomation = async (kind: 'daily-digest' | 'low-petty-cash' | 'equipment-sla' | 'doctor-weekly') => {
     if (!token) return;
     setAutoBusy(kind);
     try {
-      const res = await triggerAutomation(token, kind);
+      const res = await triggerAutomation(
+        token,
+        kind,
+        kind === 'doctor-weekly' ? { residentId: selectedResidentId } : undefined
+      );
       setAutoLogs((prev) => [...res.logs, ...prev]);
-      flash(`Dispatched ${res.logs.length} notification log${res.logs.length === 1 ? '' : 's'}.`);
+      if (res.rules) setAutoRules(res.rules);
+      if (res.state) onStateChange(res.state);
+      flash(
+        kind === 'doctor-weekly'
+          ? 'Minted 72h doctor magic link & dispatched clinical summary email.'
+          : `Dispatched ${res.logs.length} notification log${res.logs.length === 1 ? '' : 's'}.`
+      );
       loadSecurity();
     } catch (err) {
       flash(err instanceof Error ? err.message : 'Automation failed');
     } finally {
       setAutoBusy(null);
+    }
+  };
+
+  const handleToggleRule = async (ruleId: string) => {
+    if (!token) return;
+    try {
+      const res = await toggleAutomationRule(token, ruleId);
+      setAutoRules(res.rules);
+      flash(`${res.rule.name}: ${res.rule.enabled ? 'Enabled' : 'Paused'}`);
+    } catch (err) {
+      flash(err instanceof Error ? err.message : 'Unable to update rule');
     }
   };
 
@@ -282,7 +316,8 @@ export function FounderWorkspace({
                 Founder Console · {NAV_TABS.find((n) => n.id === tab)?.label}
               </div>
               <div className="text-[11px] text-slate-400 truncate">
-                Live SSE stream · 60-min lock · {integrations.groq ? 'Groq Live' : 'Groq key pending'}
+                Live SSE stream · 60-min lock ·{' '}
+                {integrations.gemini ? 'Gemini Flash-Lite Live' : integrations.groq ? 'Groq Llama Live' : 'AI key pending'}
               </div>
             </div>
             <button
@@ -406,9 +441,11 @@ export function FounderWorkspace({
                   <div className="space-y-1">
                     <div className="flex items-center justify-between gap-2">
                       <h2 className="font-display text-lg font-medium text-stone-900">
-                        Groq Disease Pattern Analysis
+                        AI Clinical Pattern Analysis
                       </h2>
-                      <span className="font-mono text-[11px] text-stone-500">openai/gpt-oss-120b</span>
+                      <span className="font-mono text-[11px] text-stone-500">
+                        {integrations.gemini ? 'gemini-3.5-flash-lite' : integrations.groq ? 'llama-3.3-70b-versatile' : 'AI Ready'}
+                      </span>
                     </div>
                     <p className="text-xs text-stone-600">
                       Scans 14-day longitudinal vitals for subtle drift and clinical review priority. Strictly{' '}
@@ -501,13 +538,22 @@ export function FounderWorkspace({
                   data-tour="founder-automations"
                   className="bg-white border border-stone-200 rounded-2xl p-5 space-y-4"
                 >
-                  <div className="space-y-1">
-                    <h2 className="font-display text-lg font-medium text-stone-900">
-                      Automations &amp; Multi-Channel Delivery Logs
-                    </h2>
-                    <p className="text-xs text-stone-600">
-                      Email + WhatsApp with 3× exponential backoff. Abnormal vitals are held automatically at the Safety Gate.
-                    </p>
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="space-y-1">
+                      <h2 className="font-display text-lg font-medium text-stone-900">
+                        Automations &amp; Multi-Channel Delivery Logs
+                      </h2>
+                      <p className="text-xs text-stone-600">
+                        Email + WhatsApp with 3× backoff. Abnormal vitals are held automatically at the Safety Gate.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setTab('ai')}
+                      className="text-xs font-semibold text-sage-700 hover:underline cursor-pointer shrink-0"
+                    >
+                      Open AI Concierge &amp; Rules →
+                    </button>
                   </div>
 
                   <div className="flex flex-wrap gap-2">
@@ -517,7 +563,15 @@ export function FounderWorkspace({
                       onClick={() => handleTriggerAutomation('daily-digest')}
                       className="px-3.5 min-h-[42px] rounded-xl bg-sage-700 hover:bg-sage-900 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
                     >
-                      {autoBusy === 'daily-digest' ? 'Sending…' : 'Send Daily Digests'}
+                      {autoBusy === 'daily-digest' ? 'Drafting AI Digests…' : 'Send Daily Digests'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={autoBusy !== null}
+                      onClick={() => handleTriggerAutomation('doctor-weekly')}
+                      className="px-3.5 min-h-[42px] rounded-xl border border-sage-400 bg-sage-50 hover:bg-sage-100 text-sage-900 text-xs font-semibold cursor-pointer disabled:opacity-60"
+                    >
+                      {autoBusy === 'doctor-weekly' ? 'Minting Link…' : 'Weekly Doctor Summary'}
                     </button>
                     <button
                       type="button"
@@ -616,6 +670,85 @@ export function FounderWorkspace({
                 </div>
               </section>
             </>
+          )}
+
+          {tab === 'ai' && (
+            <div className="space-y-6">
+              <VoiceConciergePanel state={state} onStateChange={onStateChange} />
+
+              <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                <div className="lg:col-span-7 bg-white border border-stone-200 rounded-2xl p-5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Zap className="w-4 h-4 text-sage-700" />
+                      <h2 className="font-display text-lg font-medium text-stone-900">
+                        Event-Driven &amp; Scheduled Automation Rules
+                      </h2>
+                    </div>
+                    <span className="text-xs text-stone-500">{autoRules.filter((r) => r.enabled).length} Active</span>
+                  </div>
+                  <div className="divide-y divide-stone-100">
+                    {autoRules.map((rule) => (
+                      <div key={rule.id} className="py-3 flex items-start justify-between gap-3 text-xs">
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="font-semibold text-stone-900">
+                            {rule.name}{' '}
+                            <span className="ml-1 font-mono text-[10px] uppercase px-1.5 py-0.5 rounded bg-stone-100 text-stone-600">
+                              {rule.triggerType}
+                            </span>
+                          </div>
+                          <div className="text-stone-600">{rule.scheduleOrEvent}</div>
+                          <div className="text-[11px] text-stone-500 tabular-nums">
+                            {rule.runCount} run(s) · Last: {new Date(rule.lastRunAt).toLocaleString('en-IN')}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleRule(rule.id)}
+                          className={`px-3 min-h-[34px] rounded-lg border text-xs font-semibold shrink-0 cursor-pointer ${
+                            rule.enabled
+                              ? 'bg-emerald-50 border-emerald-400 text-emerald-900'
+                              : 'bg-stone-100 border-stone-300 text-stone-600'
+                          }`}
+                        >
+                          {rule.enabled ? 'Active' : 'Paused'}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="lg:col-span-5 bg-white border border-stone-200 rounded-2xl p-5 space-y-3">
+                  <h2 className="font-display text-lg font-medium text-stone-900">
+                    Live Workflow Executions ({state.automationRuns.length})
+                  </h2>
+                  <div className="divide-y divide-stone-100 max-h-[340px] overflow-y-auto">
+                    {state.automationRuns.slice(0, 10).map((run) => (
+                      <div key={run.id} className="py-2.5 text-xs space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-stone-900 truncate">{run.workflowName}</span>
+                          <span
+                            className={`text-[11px] font-semibold shrink-0 ${
+                              run.status === 'Awaiting Approval'
+                                ? 'text-amber-800'
+                                : run.status === 'Completed'
+                                  ? 'text-emerald-800'
+                                  : 'text-stone-600'
+                            }`}
+                          >
+                            {run.status}
+                          </span>
+                        </div>
+                        <p className="text-stone-600 leading-relaxed">{run.summary}</p>
+                        <div className="font-mono text-[10px] text-stone-400">
+                          {run.trigger} · {new Date(run.timestamp).toLocaleTimeString('en-IN')}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </section>
+            </div>
           )}
 
           {tab === 'executive' && (
@@ -777,7 +910,7 @@ export function FounderWorkspace({
         aria-label="Founder mobile navigation"
         className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-slate-950 text-slate-300 border-t border-slate-800 flex items-center justify-around px-1 py-1"
       >
-        {NAV_TABS.slice(0, 5).map((item) => {
+        {[NAV_TABS[0], NAV_TABS[1], NAV_TABS[3], NAV_TABS[4], NAV_TABS[5]].map((item) => {
           const Icon = item.icon;
           const active = tab === item.id;
           return (

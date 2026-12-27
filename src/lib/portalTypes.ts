@@ -54,6 +54,16 @@ export interface NotificationLog {
   timestamp: string;
 }
 
+export interface AutomationRuleConfig {
+  id: string;
+  name: string;
+  triggerType: 'cron' | 'event';
+  scheduleOrEvent: string;
+  enabled: boolean;
+  runCount: number;
+  lastRunAt: string;
+}
+
 export interface SecurityAuditLog {
   id: string;
   userId: string;
@@ -69,6 +79,7 @@ export interface IntegrationStatus {
   supabase: boolean;
   elasticsearch: boolean;
   groq: boolean;
+  gemini: boolean;
   resendEmail: boolean;
   whatsapp: boolean;
 }

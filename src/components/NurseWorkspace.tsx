@@ -1,8 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, LogOut, Mic, RefreshCw, Square, WifiOff } from 'lucide-react';
+import { Check, LogOut, Mic, RefreshCw, Send, Sparkles, Square, WifiOff } from 'lucide-react';
 import type { AppStatePayload } from '../types';
 import { useApp } from '../contexts/AppContext';
-import { groqTranscribeApi, groqVoiceLogExtractApi, saveVitalsAuthed } from '../lib/portalApi';
+import {
+  draftFamilyDigestApi,
+  groqTranscribeApi,
+  groqVoiceLogExtractApi,
+  publishTimelineUpdateApi,
+  saveVitalsAuthed,
+} from '../lib/portalApi';
 import { toggleMarItem } from '../lib/api';
 import { SmartSearchBar } from './SmartSearchBar';
 
@@ -46,11 +52,11 @@ export function NurseWorkspace({
   state: AppStatePayload;
   onStateChange: (next: AppStatePayload) => void;
 }) {
-  const { token, user, lang, setLang, isOnline, logout } = useApp();
+  const { token, user, lang, setLang, isOnline, integrations, logout } = useApp();
   const [selectedId, setSelectedId] = useState<string>(state.residents[0]?.id || '');
   const selected = state.residents.find((r) => r.id === selectedId) || state.residents[0];
 
-  // Voice Recorder state (Groq Whisper + gpt-oss-20b extraction)
+  // Voice Recorder state (Groq Whisper / Gemini AI)
   const [recording, setRecording] = useState(false);
   const [transcript, setTranscript] = useState('');
   const [voiceBusy, setVoiceBusy] = useState(false);
@@ -67,6 +73,14 @@ export function NurseWorkspace({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [offlineQueue, setOfflineQueue] = useState<QueuedVitalPayload[]>(() => readOfflineQueue());
   const [syncingQueue, setSyncingQueue] = useState(false);
+
+  // AI Evening Family Digest state
+  const [shiftDigestNotes, setShiftDigestNotes] = useState(
+    'Morning masala chai taken happily at 7 AM, walked 15 mins in sunny garden, ate fresh dalia & khichdi well.'
+  );
+  const [draftedDigest, setDraftedDigest] = useState<{ text: string; heldForClinician: boolean } | null>(null);
+  const [digestBusy, setDigestBusy] = useState(false);
+  const [digestError, setDigestError] = useState<string | null>(null);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
@@ -269,6 +283,49 @@ export function NurseWorkspace({
     onStateChange(next);
   };
 
+  const handleDraftDigest = async () => {
+    if (!token || !selected || !shiftDigestNotes.trim()) return;
+    setDigestBusy(true);
+    setDigestError(null);
+    try {
+      const res = await draftFamilyDigestApi(token, selected.id, shiftDigestNotes);
+      setDraftedDigest(res);
+    } catch (err) {
+      setDigestError(err instanceof Error ? err.message : 'Unable to draft evening digest');
+    } finally {
+      setDigestBusy(false);
+    }
+  };
+
+  const handlePublishDigest = async () => {
+    if (!token || !selected || !draftedDigest) return;
+    setDigestBusy(true);
+    setDigestError(null);
+    try {
+      const res = await publishTimelineUpdateApi(token, {
+        residentId: selected.id,
+        title: `Evening Care Update — ${selected.preferredName}`,
+        detail: draftedDigest.text,
+        category: 'activity',
+        approvedForFamily: !draftedDigest.heldForClinician,
+      });
+      onStateChange(res.state);
+      setDraftedDigest(null);
+      setStatusMsg(
+        res.heldForClinician
+          ? 'Saved internally — abnormal vitals Safety Gate held update from Family Portal until clinician review.'
+          : lang === 'hi'
+            ? 'AI परिवार अपडेट सफलतापूर्वक प्रकाशित हो गया।'
+            : 'Evening AI update published to Family & NRI Portal.'
+      );
+      setTimeout(() => setStatusMsg(null), 5000);
+    } catch (err) {
+      setDigestError(err instanceof Error ? err.message : 'Unable to publish update');
+    } finally {
+      setDigestBusy(false);
+    }
+  };
+
   const residentMar = selected ? state.marItems.filter((m) => m.residentId === selected.id) : [];
   const residentVitals = selected ? state.vitals.filter((v) => v.residentId === selected.id).slice(-3).reverse() : [];
 
@@ -390,7 +447,9 @@ export function NurseWorkspace({
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="min-w-0">
                   <h3 className="font-display text-lg font-medium text-stone-900">
-                    {lang === 'hi' ? 'हिंदी / अंग्रेज़ी वॉइस लॉगर' : 'Bilingual Voice Logger (Groq Whisper)'}
+                    {lang === 'hi'
+                      ? 'हिंदी / अंग्रेज़ी वॉइस लॉगर'
+                      : `Bilingual Voice Logger (${integrations.gemini ? 'Gemini Flash-Lite' : 'Groq Llama'})`}
                   </h3>
                   <p className="text-xs text-stone-600 mt-0.5">
                     {lang === 'hi'
@@ -428,7 +487,7 @@ export function NurseWorkspace({
                 onClick={handleExtractVoice}
                 className="w-full sm:w-auto px-5 min-h-[46px] rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-sm font-semibold cursor-pointer disabled:opacity-50"
               >
-                {voiceBusy ? 'Extracting via Groq…' : lang === 'hi' ? 'पुष्टि कार्ड बनाएं' : 'Build Confirm Card'}
+                {voiceBusy ? 'Extracting via AI…' : lang === 'hi' ? 'पुष्टि कार्ड बनाएं' : 'Build Confirm Card'}
               </button>
 
               {voiceError && (
@@ -567,6 +626,87 @@ export function NurseWorkspace({
                 </div>
               </section>
             </div>
+
+            {/* AI Evening Family Digest & Safety-Gated Timeline Publisher */}
+            {selected && (
+              <section className="bg-white border border-stone-200 rounded-2xl p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-lg font-medium text-stone-900">
+                      {lang === 'hi' ? 'AI शाम का परिवार अपडेट' : 'AI Evening Family Update & Safety Gate'}
+                    </h3>
+                    <p className="text-xs text-stone-600">
+                      {lang === 'hi'
+                        ? 'संक्षिप्त नर्स नोट को परिवार के लिए सम्मानजनक अपडेट में बदलें।'
+                        : `Rewrite terse shift notes into a warm update for ${selected.guardian.name} (abnormal vitals auto-held).`}
+                    </p>
+                  </div>
+                </div>
+
+                <textarea
+                  rows={2}
+                  value={shiftDigestNotes}
+                  onChange={(e) => setShiftDigestNotes(e.target.value)}
+                  className="w-full p-3 rounded-xl border border-stone-300 text-sm outline-none focus:border-sage-700"
+                />
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={digestBusy || !shiftDigestNotes.trim()}
+                    onClick={handleDraftDigest}
+                    className="inline-flex items-center gap-1.5 px-4 min-h-[44px] rounded-xl bg-sage-700 hover:bg-sage-900 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    <Sparkles className="w-4 h-4" />
+                    {digestBusy ? 'Drafting AI Update…' : lang === 'hi' ? 'AI अपडेट लिखें' : 'Draft Warm Family Update'}
+                  </button>
+                </div>
+
+                {digestError && (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50 text-amber-950 p-3 text-xs">
+                    {digestError}
+                  </div>
+                )}
+
+                {draftedDigest && (
+                  <div className="rounded-xl border border-sage-300 bg-sage-50 p-4 space-y-3 text-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-sage-950">AI Preview — {selected.preferredName}</span>
+                      <span
+                        className={`text-[11px] font-semibold px-2 py-0.5 rounded-md ${
+                          draftedDigest.heldForClinician
+                            ? 'bg-amber-200 text-amber-950'
+                            : 'bg-emerald-200 text-emerald-950'
+                        }`}
+                      >
+                        {draftedDigest.heldForClinician
+                          ? 'Safety Gate Hold (Abnormal Vitals Omitted)'
+                          : 'Cleared for Family Portal'}
+                      </span>
+                    </div>
+                    <p className="text-stone-800 leading-relaxed">{draftedDigest.text}</p>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={digestBusy}
+                        onClick={handlePublishDigest}
+                        className="inline-flex items-center gap-1.5 px-4 min-h-[44px] rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        {draftedDigest.heldForClinician ? 'Save Internally (Held)' : 'Publish to Family Timeline'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDraftedDigest(null)}
+                        className="px-4 min-h-[44px] rounded-xl border border-stone-300 bg-white text-xs font-medium cursor-pointer"
+                      >
+                        Discard
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
           </div>
         </div>
       </div>

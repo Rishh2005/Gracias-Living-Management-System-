@@ -3,12 +3,28 @@ import type { DiseasePatternResult } from '../src/lib/portalTypes.ts';
 
 const GROQ_BASE_URL = process.env.GROQ_BASE_URL || 'https://api.groq.com/openai/v1';
 
+// Token-efficient, fast Llama models (replaces verbose reasoning-token heavy gpt-oss models)
+export const GROQ_FAST_MODEL = process.env.GROQ_MODEL_FAST || 'llama-3.1-8b-instant';
+export const GROQ_CLINICAL_MODEL = process.env.GROQ_MODEL_CLINICAL || 'llama-3.3-70b-versatile';
+
 export function isGroqConfigured(): boolean {
   return Boolean(process.env.GROQ_API_KEY && process.env.GROQ_API_KEY.trim().length > 5);
 }
 
+// Instant zero-token local safety pre-screen before LLM inference
+export function quickSafetyScreen(text: string): { safe: boolean; reason?: string } {
+  const lower = text.toLowerCase();
+  if (/(suicide|self[- ]?harm|overdose|kill myself|end my life)/i.test(lower)) {
+    return { safe: false, reason: 'Acute self-harm distress detected — route immediately to SOS / nursing desk.' };
+  }
+  if (/(prescribe dose|increase insulin|double the tablet|stop taking bp pill)/i.test(lower)) {
+    return { safe: false, reason: 'Autonomous medication changes require the treating physician or Dr. Chitra Anand.' };
+  }
+  return { safe: true };
+}
+
 async function callGroqChat(params: {
-  model: 'openai/gpt-oss-120b' | 'openai/gpt-oss-20b' | 'openai/gpt-oss-safeguard-20b';
+  model: string;
   messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
   jsonMode?: boolean;
   maxCompletionTokens?: number;
@@ -30,7 +46,7 @@ async function callGroqChat(params: {
       model: params.model,
       messages: params.messages,
       temperature: 0.2,
-      max_completion_tokens: params.maxCompletionTokens ?? 400,
+      max_completion_tokens: params.maxCompletionTokens ?? 240,
       response_format: params.jsonMode ? { type: 'json_object' } : undefined,
     }),
   });
@@ -46,61 +62,35 @@ async function callGroqChat(params: {
   return data.choices?.[0]?.message?.content?.trim() || '';
 }
 
-export async function runGroqSafeguard(text: string): Promise<{ safe: boolean; reason?: string }> {
-  const out = await callGroqChat({
-    model: 'openai/gpt-oss-safeguard-20b',
-    maxCompletionTokens: 512,
-    messages: [
-      {
-        role: 'system',
-        content:
-          'You are a healthcare content safety classifier. Check for harmful instructions, self-harm, abusive language, or unsafe autonomous medication advice. Return ONLY valid JSON: {"safe": boolean, "reason": string}.',
-      },
-      { role: 'user', content: text },
-    ],
-  });
-  try {
-    const match = out.match(/\{[\s\S]*\}/);
-    return JSON.parse(match ? match[0] : out) as { safe: boolean; reason?: string };
-  } catch {
-    return { safe: true };
-  }
-}
-
 export async function analyzeDiseasePatternGroq(
   resident: Resident,
   vitalsHistory: VitalsReading[]
 ): Promise<DiseasePatternResult> {
-  const recent = vitalsHistory.slice(-14).map((v) => ({
-    date: v.recordedAt.slice(0, 10),
+  // Send compact 7-day readings to keep input tokens lean
+  const recent = vitalsHistory.slice(-7).map((v) => ({
+    d: v.recordedAt.slice(5, 10),
     bp: `${v.systolic}/${v.diastolic}`,
-    spo2: v.spo2,
-    pulse: v.pulse,
-    tempF: v.tempF,
-    sugar: v.bloodSugarMgDl,
-    weightKg: v.weightKg,
+    o2: v.spo2,
+    hr: v.pulse,
+    sg: v.bloodSugarMgDl,
   }));
 
   const raw = await callGroqChat({
-    model: 'openai/gpt-oss-120b',
+    model: GROQ_CLINICAL_MODEL,
     jsonMode: true,
-    maxCompletionTokens: 1200,
+    maxCompletionTokens: 320,
     messages: [
       {
         role: 'system',
-        content: `You are Gracias Living's clinical decision-support analyzer powered by Groq openai/gpt-oss-120b.
-Analyze longitudinal vitals trends to detect subtle anomalies and suggest risk level (Low | Watch | Escalate).
-STRICT RULE: Decision-Support Only. NEVER diagnose, prescribe, or alter medications.
-Return strict JSON:
-{"riskLevel":"Low|Watch|Escalate","summary":"...","patternsDetected":["..."],"recommendedClinicalReview":["..."]}`,
+        content: `Senior-care vitals decision support (never diagnose/prescribe). Return strict JSON: {"riskLevel":"Low|Watch|Escalate","summary":"max 25 words","patternsDetected":["short"],"recommendedClinicalReview":["short"]}`,
       },
       {
         role: 'user',
         content: JSON.stringify({
-          resident: resident.fullName,
-          conditions: resident.conditions,
-          baseline: resident.baselineVitals,
-          recentVitals: recent,
+          name: resident.preferredName,
+          cond: resident.conditions,
+          base: `${resident.baselineVitals.systolic}/${resident.baselineVitals.diastolic},SpO2:${resident.baselineVitals.spo2}`,
+          logs: recent,
         }),
       },
     ],
@@ -114,7 +104,7 @@ Return strict JSON:
   };
 
   return {
-    model: 'openai/gpt-oss-120b',
+    model: GROQ_CLINICAL_MODEL,
     safeguardPassed: true,
     riskLevel: parsed.riskLevel || 'Watch',
     summary: parsed.summary || 'Analysis completed.',
@@ -153,20 +143,20 @@ export async function transcribeAudioGroqWhisper(audioBase64: string, mimeType: 
 }
 
 export async function extractVoiceLogGroq(transcript: string, residents: Resident[]) {
-  const guard = await runGroqSafeguard(transcript);
+  const guard = quickSafetyScreen(transcript);
   if (!guard.safe) {
-    throw new Error(`Input blocked by safety guardrail: ${guard.reason || 'unsafe content'}`);
+    throw new Error(`Input flagged: ${guard.reason || 'unsafe content'}`);
   }
 
-  const roster = residents.map((r) => `${r.id}: ${r.preferredName} (Rm ${r.roomNumber})`).join('\n');
+  const roster = residents.map((r) => `${r.id}|${r.preferredName}|Rm${r.roomNumber}`).join('; ');
   const raw = await callGroqChat({
-    model: 'openai/gpt-oss-20b',
+    model: GROQ_FAST_MODEL,
     jsonMode: true,
-    maxCompletionTokens: 700,
+    maxCompletionTokens: 200,
     messages: [
       {
         role: 'system',
-        content: `Extract Hindi/Hinglish/English caregiver vitals & intake notes into JSON. Roster:\n${roster}\nReturn JSON keys: residentId, residentName, roomNumber, bpSystolic, bpDiastolic, spo2, pulse, morningTeaTaken (bool|null), mealIntakeLabel, notes.`,
+        content: `Parse Hindi/Hinglish/English nurse vitals note to JSON (never diagnose). Roster: ${roster}. Keys: residentId,residentName,roomNumber,bpSystolic,bpDiastolic,spo2,pulse,morningTeaTaken,mealIntakeLabel,notes`,
       },
       { role: 'user', content: transcript },
     ],
@@ -180,19 +170,20 @@ export async function draftFamilyDigestGroq(params: {
   heldForClinician: boolean;
 }) {
   const raw = await callGroqChat({
-    model: 'openai/gpt-oss-20b',
+    model: GROQ_FAST_MODEL,
+    maxCompletionTokens: 160,
     messages: [
       {
         role: 'system',
-        content: `You are Gracias Living's empathetic Family Digest editor. Rewrite terse caregiver notes into a warm, respectful 3–5 sentence evening email update. ${
+        content: `Gracias Living family editor. Rewrite shift note into 3 calm sentences for NRI family. ${
           params.heldForClinician
-            ? 'CRITICAL SAFETY GATE: Do NOT include abnormal vital numbers; reassure the family that our clinical team is reviewing.'
-            : 'Include reassuring warmth about daily tea, meals, and calm routine.'
+            ? 'SAFETY GATE: Omit abnormal vital numbers; say clinical team is reviewing.'
+            : 'Mention tea, meals & calm routine warmly.'
         }`,
       },
       {
         role: 'user',
-        content: `Resident: ${params.resident.fullName} (${params.resident.lifeStory.favoriteTea}). Notes: ${params.rawNotes}`,
+        content: `${params.resident.preferredName} (tea: ${params.resident.lifeStory.favoriteTea}): ${params.rawNotes}`,
       },
     ],
   });
@@ -205,26 +196,26 @@ export async function answerVoiceAssistantGroq(params: {
   lang: 'en' | 'hi';
   context: string;
 }) {
-  const guard = await runGroqSafeguard(params.question);
+  const guard = quickSafetyScreen(params.question);
   if (!guard.safe) {
     return {
       reply:
         params.lang === 'hi'
-          ? 'क्षमा करें, मैं इस प्रश्न का उत्तर नहीं दे सकता। कृपया तुरंत हमारी नर्स या डॉक्टर से संपर्क करें।'
-          : 'I cannot answer that request safely. Please tap SOS or speak directly with our nursing desk.',
+          ? 'क्षमा करें, कृपया तुरंत हमारी नर्स या SOS बटन से संपर्क करें।'
+          : 'Please tap SOS or speak directly with our 24/7 nursing desk.',
       safeguardBlocked: true,
     };
   }
 
   const reply = await callGroqChat({
-    model: 'openai/gpt-oss-20b',
-    maxCompletionTokens: 600,
+    model: GROQ_FAST_MODEL,
+    maxCompletionTokens: 160,
     messages: [
       {
         role: 'system',
-        content: `You are Gracias Living's calm, respectful voice assistant for a ${params.role} user.
-Respond briefly (2–3 sentences) in ${params.lang === 'hi' ? 'warm, simple Hindi' : 'warm, simple English'}.
-Verified context:\n${params.context}\nNever diagnose or prescribe medications.`,
+        content: `Gracias Living calm ${params.role} assistant. Answer in 2-3 brief sentences in ${
+          params.lang === 'hi' ? 'simple Hindi' : 'warm English'
+        }. Never diagnose/prescribe.\nContext: ${params.context}`,
       },
       { role: 'user', content: params.question },
     ],
