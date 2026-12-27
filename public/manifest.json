@@ -1,0 +1,16 @@
+{
+  "name": "Gracias Living OS",
+  "short_name": "Gracias",
+  "description": "Senior, Dementia, Rehab & Hospice Living Operating System — Gurugram",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8f7f4",
+  "theme_color": "#2f473c",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

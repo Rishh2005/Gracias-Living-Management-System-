@@ -1,0 +1,790 @@
+import 'dotenv/config';
+import express, { type Request, type Response, type NextFunction } from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createServer as createViteServer } from 'vite';
+import { z } from 'zod';
+import { store } from './server/store.ts';
+import { authEngine } from './server/auth.ts';
+import {
+  analyzeDiseasePatternGroq,
+  answerVoiceAssistantGroq,
+  draftFamilyDigestGroq,
+  extractVoiceLogGroq,
+  isGroqConfigured,
+  transcribeAudioGroqWhisper,
+} from './server/groq.ts';
+import { runHybridSearch } from './server/search.ts';
+import { automationDispatcher } from './server/automations.ts';
+import {
+  generateEmpatheticFamilyDigest,
+  parseReceiptWithGemini,
+  parseVoiceNoteToStructuredJson,
+  runInboundVoiceAgentTurn,
+} from './server/ai.ts';
+import { evaluateVitalsAnomaly, recommendCarePackageFromAssessment } from './src/lib/domainRules.ts';
+import { redactErrorForClient } from './src/lib/securityRules.ts';
+import type { AuthUser, PortalRole } from './src/lib/portalTypes.ts';
+
+const PORT = 3000;
+
+interface AuthedRequest extends Request {
+  authUser?: AuthUser;
+}
+
+function clientIp(req: Request): string {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string') return fwd.split(',')[0].trim();
+  return req.socket.remoteAddress || 'unknown';
+}
+
+function requireAuth(roles?: PortalRole[]) {
+  return (req: AuthedRequest, res: Response, next: NextFunction) => {
+    const result = authEngine.verifySession(req.headers.authorization);
+    if (!result) {
+      return res.status(401).json({ error: 'Authentication required or session expired.' });
+    }
+    if (roles && !roles.includes(result.user.role)) {
+      authEngine.recordAudit({
+        userId: result.user.id,
+        role: result.user.role,
+        action: 'RBAC_FORBIDDEN',
+        entity: req.path,
+        ipAddress: clientIp(req),
+        detail: `Blocked ${result.user.role} from accessing restricted endpoint ${req.path}`,
+      });
+      return res.status(403).json({ error: `Access denied for ${result.user.role} role.` });
+    }
+    req.authUser = result.user;
+    next();
+  };
+}
+
+function rateLimit(max: number, windowMs: number, bucketPrefix: string) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const key = `${bucketPrefix}:${clientIp(req)}`;
+    if (!authEngine.checkRateLimit(key, max, windowMs)) {
+      return res.status(429).json({ error: 'Too many requests. Please wait a moment and retry.' });
+    }
+    next();
+  };
+}
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '15mb' }));
+
+  // CORS whitelisting
+  const allowedOrigins = (process.env.CORS_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin && allowedOrigins.includes(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+    }
+    if (req.method === 'OPTIONS') return res.sendStatus(204);
+    next();
+  });
+
+  // Integration readiness (never leaks secrets)
+  app.get('/api/integrations/status', (_req, res) => {
+    res.json({
+      supabase: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_ANON_KEY),
+      elasticsearch: Boolean(process.env.ELASTICSEARCH_URL && process.env.ELASTICSEARCH_API_KEY),
+      groq: isGroqConfigured(),
+      resendEmail: Boolean(process.env.RESEND_API_KEY),
+      whatsapp: Boolean(process.env.WHATSAPP_API_URL && process.env.WHATSAPP_API_TOKEN),
+    });
+  });
+
+  // --- Unified Auth APIs (Create Account uses Gmail and auto-assigns family.<home>.* username) ---
+  app.post('/api/auth/signup', rateLimit(20, 60_000, 'signup'), (req, res) => {
+    const bodySchema = z.object({
+      fullName: z.string().trim().min(2).max(120),
+      email: z.string().trim().email(),
+      password: z.string().min(8),
+      phone: z.string().trim().optional(),
+      branchId: z.enum(['blossom', 'zinnia', 'jasmine']).default('blossom'),
+    });
+    const parsed = bodySchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Please enter your full name, valid Gmail address, home, and strong password.' });
+    }
+
+    const result = authEngine.signupUnified({
+      fullName: parsed.data.fullName,
+      email: parsed.data.email,
+      password: parsed.data.password,
+      phone: parsed.data.phone,
+      branchId: parsed.data.branchId,
+      ipAddress: clientIp(req),
+      deviceLabel: String(req.headers['user-agent'] || 'Web Client').slice(0, 60),
+    });
+
+    if ('error' in result) return res.status(result.status).json({ error: result.error });
+    res.status(201).json(result);
+  });
+
+  app.post('/api/auth/login', rateLimit(30, 60_000, 'login'), (req, res) => {
+    const bodySchema = z.object({
+      identifier: z.string().min(3),
+      password: z.string().min(1),
+      rememberMe: z.boolean().default(false),
+      mfaCode: z.string().optional(),
+    });
+    const parsed = bodySchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Enter your username and password.' });
+
+    const result = authEngine.loginUnified({
+      identifier: parsed.data.identifier,
+      password: parsed.data.password,
+      rememberMe: parsed.data.rememberMe,
+      mfaCode: parsed.data.mfaCode,
+      ipAddress: clientIp(req),
+      deviceLabel: String(req.headers['user-agent'] || 'Web Client').slice(0, 60),
+    });
+
+    if ('requiresMfa' in result) return res.status(202).json(result);
+    if ('error' in result) return res.status(result.status).json({ error: result.error });
+    res.json(result);
+  });
+
+  app.post('/api/auth/forgot-password', rateLimit(10, 60_000, 'forgot'), (req, res) => {
+    const parsed = z.object({ identifier: z.string().min(3) }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Enter your username or email address.' });
+    res.json(authEngine.requestPasswordResetUnified(parsed.data.identifier, clientIp(req)));
+  });
+
+  app.post('/api/auth/reset-password', rateLimit(10, 60_000, 'reset'), (req, res) => {
+    const parsed = z.object({ token: z.string().min(8), newPassword: z.string().min(8) }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Valid reset token and strong password required.' });
+    const result = authEngine.confirmPasswordReset(parsed.data.token, parsed.data.newPassword, clientIp(req));
+    if ('error' in result) return res.status(result.status ?? 400).json({ error: result.error });
+    res.json(result);
+  });
+
+  app.post('/api/auth/resend-verification', requireAuth(), (req: AuthedRequest, res) => {
+    res.json(authEngine.requestEmailVerification(req.authUser!.id));
+  });
+
+  app.post('/api/auth/verify-email', rateLimit(20, 60_000, 'verify-email'), (req, res) => {
+    const parsed = z.object({ token: z.string().min(8) }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid verification token.' });
+    const result = authEngine.confirmEmailVerification(parsed.data.token, clientIp(req));
+    if ('error' in result) return res.status(result.status ?? 400).json({ error: result.error });
+    res.json(result);
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    authEngine.logout(req.headers.authorization);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/auth/logout-all', requireAuth(), (req: AuthedRequest, res) => {
+    if (req.authUser) {
+      authEngine.revokeAllSessionsForUser(req.authUser.id);
+      authEngine.recordAudit({
+        userId: req.authUser.id,
+        role: req.authUser.role,
+        action: 'LOGOUT_ALL_DEVICES',
+        entity: 'sessions',
+        ipAddress: clientIp(req),
+        detail: 'User revoked all active sessions across devices.',
+      });
+    }
+    res.json({ ok: true });
+  });
+
+  app.get('/api/auth/me', requireAuth(), (req: AuthedRequest, res) => {
+    res.json({ user: req.authUser });
+  });
+
+  app.post('/api/onboarding', requireAuth(), (req: AuthedRequest, res) => {
+    const parsed = z.object({ completed: z.boolean(), skipped: z.boolean().default(false) }).safeParse(req.body);
+    if (!parsed.success || !req.authUser) return res.status(400).json({ error: 'Invalid onboarding update.' });
+    const user = authEngine.updateOnboarding(req.authUser.id, parsed.data.completed, parsed.data.skipped);
+    res.json({ user });
+  });
+
+  // --- Founder-Only Security, Sessions & Audit Monitor ---
+  app.get('/api/founder/security', requireAuth(['founder']), (_req, res) => {
+    res.json({
+      sessions: authEngine.getActiveSessions(),
+      accounts: authEngine.listAccountsSafe(),
+      auditLogs: authEngine.getAuditLogs(),
+      notificationLogs: automationDispatcher.getLogs(),
+    });
+  });
+
+  app.post('/api/founder/sessions/:sessionId/revoke', requireAuth(['founder']), (req: AuthedRequest, res) => {
+    const ok = authEngine.revokeSessionById(req.params.sessionId, req.authUser!, clientIp(req));
+    res.json({ ok });
+  });
+
+  app.post('/api/founder/accounts/:userId/freeze', requireAuth(['founder']), (req: AuthedRequest, res) => {
+    const parsed = z.object({ frozen: z.boolean() }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid freeze flag.' });
+    const ok = authEngine.freezeAccount(req.params.userId, parsed.data.frozen, req.authUser!, clientIp(req));
+    res.json({ ok });
+  });
+
+  app.get('/api/founder/audit-export', requireAuth(['founder']), (req: AuthedRequest, res) => {
+    authEngine.recordAudit({
+      userId: req.authUser!.id,
+      role: req.authUser!.role,
+      action: 'EXPORT_AUDIT_LOGS',
+      entity: 'audit_logs',
+      ipAddress: clientIp(req),
+      detail: 'Exported 1-year immutable audit log CSV.',
+    });
+    const rows = [
+      'timestamp,user_id,role,action,entity,ip_address,detail',
+      ...authEngine.getAuditLogs().map((l) =>
+        [l.timestamp, l.userId, l.role, l.action, l.entity, l.ipAddress, `"${l.detail.replace(/"/g, '""')}"`].join(',')
+      ),
+    ];
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="gracias_audit_logs.csv"');
+    res.send(rows.join('\n'));
+  });
+
+  // --- Hybrid Elasticsearch VectorDB + BM25 RRF Search ---
+  app.get('/api/search', requireAuth(['founder', 'nurse']), async (req: AuthedRequest, res) => {
+    try {
+      const q = String(req.query.q || '');
+      const docType = String(req.query.docType || 'all');
+      const requestedBranch = String(req.query.branchId || 'all');
+      const branchId = req.authUser?.role === 'nurse' ? req.authUser.branchId || 'blossom' : requestedBranch;
+      const result = await runHybridSearch({
+        query: q,
+        state: store.getState(),
+        branchId,
+        docType,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: redactErrorForClient(err) });
+    }
+  });
+
+  // --- Groq AI & Whisper Voice Routes ---
+  app.post('/api/groq/disease-pattern', requireAuth(['founder', 'nurse']), rateLimit(20, 60_000, 'groq'), async (req: AuthedRequest, res) => {
+    const parsed = z.object({ residentId: z.string() }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Provide residentId.' });
+    const st = store.getState();
+    const resident = st.residents.find((r) => r.id === parsed.data.residentId);
+    if (!resident) return res.status(404).json({ error: 'Resident not found.' });
+    const history = st.vitals.filter((v) => v.residentId === resident.id);
+    try {
+      const analysis = await analyzeDiseasePatternGroq(resident, history);
+      res.json(analysis);
+    } catch (err) {
+      const status = (err as Error & { status?: number }).status || 502;
+      res.status(status).json({ error: status === 503 ? (err as Error).message : redactErrorForClient(err) });
+    }
+  });
+
+  app.post('/api/groq/transcribe', requireAuth(['nurse', 'family', 'resident', 'founder']), rateLimit(20, 60_000, 'whisper'), async (req, res) => {
+    const parsed = z.object({
+      audioBase64: z.string().min(10),
+      mimeType: z.string().default('audio/webm'),
+      language: z.enum(['en', 'hi']).default('hi'),
+    }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Audio clip required.' });
+    try {
+      const transcript = await transcribeAudioGroqWhisper(parsed.data.audioBase64, parsed.data.mimeType, parsed.data.language);
+      res.json({ transcript });
+    } catch (err) {
+      const status = (err as Error & { status?: number }).status || 502;
+      res.status(status).json({ error: status === 503 ? (err as Error).message : redactErrorForClient(err) });
+    }
+  });
+
+  app.post('/api/groq/voice-log', requireAuth(['nurse', 'founder']), rateLimit(30, 60_000, 'groq-log'), async (req, res) => {
+    const parsed = z.object({ transcript: z.string().trim().min(3) }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Provide voice transcript.' });
+    try {
+      const extracted = await extractVoiceLogGroq(parsed.data.transcript, store.getState().residents);
+      res.json(extracted);
+    } catch (err) {
+      const status = (err as Error & { status?: number }).status || 502;
+      res.status(status).json({ error: status === 503 ? (err as Error).message : redactErrorForClient(err) });
+    }
+  });
+
+  app.post('/api/groq/assistant', requireAuth(['family', 'resident', 'nurse', 'founder']), rateLimit(30, 60_000, 'groq-qa'), async (req: AuthedRequest, res) => {
+    const parsed = z.object({
+      question: z.string().trim().min(2),
+      lang: z.enum(['en', 'hi']).default('en'),
+    }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Please ask a question.' });
+    const st = store.getState();
+    const resMehta = st.residents.find((r) => r.id === (req.authUser?.linkedResidentId || 'res-mehta')) || st.residents[0];
+    const latestVital = st.vitals.filter((v) => v.residentId === resMehta.id).slice(-1)[0];
+    const context = `Resident: ${resMehta.fullName}, ${resMehta.branchId}, Room ${resMehta.roomNumber}. Favorite tea: ${resMehta.lifeStory.favoriteTea} at ${resMehta.lifeStory.teaTime}. Latest vitals: ${latestVital ? `BP ${latestVital.systolic}/${latestVital.diastolic}, SpO2 ${latestVital.spo2}%` : 'steady'}. Rates: Twin ₹69,000, Single ₹95,500, Double ₹1,35,900, Palliative ₹1,35,900–₹1,58,500, Stroke Rehab ₹1,58,500 (GST incl., ₹0 admission fee).`;
+    try {
+      const out = await answerVoiceAssistantGroq({
+        question: parsed.data.question,
+        role: req.authUser?.role || 'family',
+        lang: parsed.data.lang,
+        context,
+      });
+      res.json(out);
+    } catch (err) {
+      const status = (err as Error & { status?: number }).status || 502;
+      res.status(status).json({ error: status === 503 ? (err as Error).message : redactErrorForClient(err) });
+    }
+  });
+
+  app.post('/api/groq/digest-draft', requireAuth(['founder', 'nurse']), rateLimit(20, 60_000, 'groq-digest'), async (req, res) => {
+    const parsed = z.object({ residentId: z.string().trim().min(1), rawNotes: z.string().trim().min(3) }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Provide residentId and notes.' });
+    const st = store.getState();
+    const resident = st.residents.find((r) => r.id === parsed.data.residentId);
+    if (!resident) return res.status(404).json({ error: 'Resident not found.' });
+    const latest = st.vitals.filter((v) => v.residentId === resident.id).slice(-1)[0];
+    try {
+      const text = await draftFamilyDigestGroq({
+        resident,
+        rawNotes: parsed.data.rawNotes,
+        heldForClinician: Boolean(latest?.heldForClinician),
+      });
+      res.json({ text, heldForClinician: Boolean(latest?.heldForClinician) });
+    } catch (err) {
+      const status = (err as Error & { status?: number }).status || 502;
+      res.status(status).json({ error: status === 503 ? (err as Error).message : redactErrorForClient(err) });
+    }
+  });
+
+  // --- Automation Triggers (Email + WhatsApp + Retry Logs) ---
+  app.post('/api/automations/daily-digest', requireAuth(['founder']), async (req, res) => {
+    const appUrl = process.env.APP_URL || `http://localhost:${PORT}`;
+    const idempotencyKey = typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'] : undefined;
+    const logs = await automationDispatcher.runDailyDigestBatch(store.getState(), appUrl, idempotencyKey);
+    store.emit('automation.updated', { count: logs.length });
+    res.json({ logs });
+  });
+
+  app.post('/api/automations/low-petty-cash', requireAuth(['founder']), async (_req, res) => {
+    const logs = await automationDispatcher.runLowPettyCashAlerts(store.getState());
+    store.emit('automation.updated', { count: logs.length });
+    res.json({ logs });
+  });
+
+  app.post('/api/automations/equipment-sla', requireAuth(['founder']), async (_req, res) => {
+    const logs = await automationDispatcher.runEquipmentSlaFanout('Sudha Agarwal', 'Jasmine (DLF Phase 2)');
+    store.emit('automation.updated', { count: logs.length });
+    res.json({ logs });
+  });
+
+  // --- Real-Time SSE stream ---
+  app.get('/api/events', (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+    res.write(`data: ${JSON.stringify({ type: 'connected', timestamp: new Date().toISOString() })}\n\n`);
+    const unsubscribe = store.subscribe((event) => {
+      res.write(`data: ${JSON.stringify(event)}\n\n`);
+    });
+    const keepAlive = setInterval(() => res.write(': heartbeat\n\n'), 25000);
+    req.on('close', () => {
+      clearInterval(keepAlive);
+      unsubscribe();
+    });
+  });
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, service: 'Gracias Living OS', time: new Date().toISOString() });
+  });
+
+  // Shared application state (role-scoped filtering applied server-side when auth header present)
+  app.get('/api/state', (req, res) => {
+    const state = store.getState();
+    const session = authEngine.verifySession(req.headers.authorization);
+    if (session?.user.role === 'nurse' && session.user.branchId && session.user.branchId !== 'all') {
+      const b = session.user.branchId;
+      return res.json({
+        ...state,
+        residents: state.residents.filter((r) => r.branchId === b),
+        beds: state.beds.filter((x) => x.branchId === b),
+      });
+    }
+    if ((session?.user.role === 'family' || session?.user.role === 'resident') && session.user.linkedResidentId) {
+      const rid = session.user.linkedResidentId;
+      return res.json({
+        ...state,
+        residents: state.residents.filter((r) => r.id === rid),
+        expenses: state.expenses.filter((e) => e.residentId === rid),
+        vitals: state.vitals.filter((v) => v.residentId === rid && !v.heldForClinician),
+      });
+    }
+    res.json(state);
+  });
+
+  // --- Existing operational endpoints ---
+  app.patch('/api/rate-cards/:id', (req, res) => {
+    const schema = z.object({
+      monthlyRateInr: z.number().nonnegative().nullable().optional(),
+      securityDepositInr: z.number().nonnegative().optional(),
+      pettyCashDepositInr: z.number().nonnegative().optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid rate card update.' });
+    const next = store.mutate((s) => {
+      const card = s.rateCards.find((r) => r.id === req.params.id);
+      if (!card) return;
+      if (parsed.data.monthlyRateInr !== undefined) card.monthlyRateInr = parsed.data.monthlyRateInr;
+      if (parsed.data.securityDepositInr !== undefined) card.securityDepositInr = parsed.data.securityDepositInr;
+      if (parsed.data.pettyCashDepositInr !== undefined) card.pettyCashDepositInr = parsed.data.pettyCashDepositInr;
+      card.updatedAt = new Date().toISOString();
+    }, 'rate_card.updated');
+    res.json(next);
+  });
+
+  app.post('/api/leads', (req, res) => {
+    const schema = z.object({
+      familyName: z.string().min(2),
+      elderName: z.string().min(2),
+      careNeed: z.string().min(2),
+      careNeedCode: z.string().optional(),
+      occupancy: z.enum(['twin', 'single', 'double']).optional(),
+      stayLength: z.enum(['long', 'short']).optional(),
+      preferredBranch: z.enum(['blossom', 'zinnia', 'jasmine']),
+      urgency: z.enum(['Immediate Hospital Discharge', 'Long-Term Dementia', 'NRI Planning', 'Short-Term Respite']),
+      isNri: z.boolean().default(false),
+      tourSlot: z.string().optional(),
+      tourType: z.enum(['In-Person', 'Live Video Tour']).optional(),
+      notes: z.string().default(''),
+      source: z.enum(['7-Step Assessment', 'WhatsApp', 'Voice AI', 'Justdial', 'Hospital Referral']).default('7-Step Assessment'),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid lead payload.' });
+    const d = parsed.data;
+    const recCard = recommendCarePackageFromAssessment({
+      careNeed: d.careNeedCode || 'dementia_intermediate',
+      occupancy: d.occupancy || 'single',
+      stayLength: d.stayLength || 'long',
+      rateCards: store.getState().rateCards,
+    });
+    const leadId = `lead-${Date.now()}`;
+    const next = store.mutate((s) => {
+      s.leads.unshift({
+        id: leadId,
+        familyName: d.familyName,
+        elderName: d.elderName,
+        careNeed: d.careNeed,
+        preferredBranch: d.preferredBranch,
+        recommendedRateCardId: recCard?.id ?? 'rc-single',
+        urgency: d.urgency,
+        stage: d.tourSlot ? 'Tour Scheduled' : 'New Enquiry',
+        isNri: d.isNri,
+        source: d.source,
+        tourSlot: d.tourSlot,
+        tourType: d.tourType,
+        createdAt: new Date().toISOString(),
+        notes: d.notes,
+      });
+    }, 'leads.updated');
+    res.status(201).json({ leadId, state: next });
+  });
+
+  app.patch('/api/leads/:id/stage', (req, res) => {
+    const parsed = z.object({
+      stage: z.enum(['New Enquiry', 'Tour Scheduled', 'Assessment', 'Deposit Confirmed', 'Same-Day Admitted']),
+    }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid stage.' });
+    const next = store.mutate((s) => {
+      const lead = s.leads.find((l) => l.id === req.params.id);
+      if (lead) lead.stage = parsed.data.stage;
+    }, 'leads.updated');
+    res.json(next);
+  });
+
+  app.patch('/api/beds/:id/status', (req, res) => {
+    const parsed = z.object({
+      status: z.enum(['Occupied', 'Reserved', 'Turnover', 'Maintenance', 'Short-Stay', 'Available']),
+    }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid bed status.' });
+    const next = store.mutate((s) => {
+      const bed = s.beds.find((b) => b.id === req.params.id);
+      if (bed) bed.status = parsed.data.status;
+    }, 'beds.updated');
+    res.json(next);
+  });
+
+  app.post('/api/vitals', (req: AuthedRequest, res) => {
+    const schema = z.object({
+      residentId: z.string(),
+      systolic: z.number().min(50).max(260),
+      diastolic: z.number().min(30).max(160),
+      spo2: z.number().min(50).max(100),
+      pulse: z.number().min(30).max(220),
+      tempF: z.number().min(92).max(108),
+      bloodSugarMgDl: z.number().min(20).max(600),
+      weightKg: z.number().min(20).max(200),
+      loggedBy: z.string().default('Shift Nurse'),
+      source: z.enum(['manual', 'voice_copilot', 'device']).default('manual'),
+      note: z.string().optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid vitals payload.' });
+    const d = parsed.data;
+    const resident = store.getState().residents.find((r) => r.id === d.residentId);
+    if (!resident) return res.status(404).json({ error: 'Resident not found.' });
+    const anomaly = evaluateVitalsAnomaly(d, resident.baselineVitals);
+    const next = store.mutate((s) => {
+      s.vitals.push({
+        id: `vit-${Date.now()}`,
+        residentId: d.residentId,
+        recordedAt: new Date().toISOString(),
+        systolic: d.systolic,
+        diastolic: d.diastolic,
+        spo2: d.spo2,
+        pulse: d.pulse,
+        tempF: d.tempF,
+        bloodSugarMgDl: d.bloodSugarMgDl,
+        weightKg: d.weightKg,
+        loggedBy: d.loggedBy,
+        source: d.source,
+        heldForClinician: anomaly.isAnomalous,
+        anomalyReason: anomaly.isAnomalous ? anomaly.reasons.join(' · ') : undefined,
+      });
+    }, 'vitals.updated');
+    authEngine.recordAudit({
+      userId: req.authUser?.id || 'nurse',
+      role: req.authUser?.role || 'nurse',
+      action: anomaly.isAnomalous ? 'VITALS_LOGGED_HELD' : 'VITALS_LOGGED',
+      entity: `residents/${resident.id}`,
+      ipAddress: clientIp(req),
+      detail: `${resident.preferredName}: BP ${d.systolic}/${d.diastolic}, SpO2 ${d.spo2}%`,
+    });
+    res.status(201).json({ anomaly, state: next });
+  });
+
+  app.patch('/api/vitals/:id/review', (req, res) => {
+    const next = store.mutate((s) => {
+      const v = s.vitals.find((x) => x.id === req.params.id);
+      if (v) {
+        v.heldForClinician = false;
+        v.reviewedBy = 'Dr. Chitra Anand';
+      }
+    }, 'vitals.reviewed');
+    res.json(next);
+  });
+
+  app.patch('/api/mar/:id/toggle', (req, res) => {
+    const next = store.mutate((s) => {
+      const item = s.marItems.find((m) => m.id === req.params.id);
+      if (item) {
+        item.givenToday = !item.givenToday;
+        item.givenAt = item.givenToday
+          ? new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true })
+          : undefined;
+      }
+    }, 'mar.updated');
+    res.json(next);
+  });
+
+  app.post('/api/expenses', (req, res) => {
+    const schema = z.object({
+      residentId: z.string(),
+      vendor: z.string().min(2),
+      category: z.enum(['Medicines', 'Diagnostics', 'Physiotherapy', 'Personal Caregiver', 'Electricity', 'Specialized Nursing', 'Oxygen Support', 'Hospital Visit Fee']),
+      description: z.string().min(2),
+      gstAmountInr: z.number().nonnegative().default(0),
+      totalAmountInr: z.number().positive(),
+      status: z.enum(['Approved', 'Pending Review', 'Rejected']).default('Pending Review'),
+      source: z.enum(['OCR', 'Manual', 'Voice']).default('OCR'),
+      date: z.string().optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid expense.' });
+    const resident = store.getState().residents.find((r) => r.id === parsed.data.residentId);
+    if (!resident) return res.status(404).json({ error: 'Resident not found.' });
+    const next = store.mutate((s) => {
+      s.expenses.unshift({
+        id: `exp-${Date.now()}`,
+        branchId: resident.branchId,
+        date: parsed.data.date || new Date().toISOString().slice(0, 10),
+        ...parsed.data,
+      });
+    }, 'expenses.updated');
+    res.status(201).json(next);
+  });
+
+  app.patch('/api/expenses/:id/status', (req, res) => {
+    const parsed = z.object({ status: z.enum(['Approved', 'Pending Review', 'Rejected']) }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid status.' });
+    const next = store.mutate((s) => {
+      const e = s.expenses.find((x) => x.id === req.params.id);
+      if (e) e.status = parsed.data.status;
+    }, 'expenses.updated');
+    res.json(next);
+  });
+
+  app.patch('/api/consents/:id', (req: AuthedRequest, res) => {
+    const parsed = z.object({ granted: z.boolean() }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid consent payload.' });
+    const next = store.mutate((s) => {
+      const c = s.consents.find((x) => x.id === req.params.id);
+      if (c) {
+        c.granted = parsed.data.granted;
+        c.updatedAt = new Date().toISOString();
+      }
+    }, 'consents.updated');
+    authEngine.recordAudit({
+      userId: req.authUser?.id || 'family',
+      role: req.authUser?.role || 'family',
+      action: parsed.data.granted ? 'CONSENT_GRANTED' : 'CONSENT_WITHDRAWN',
+      entity: `consents/${req.params.id}`,
+      ipAddress: clientIp(req),
+      detail: `Consent toggled to ${parsed.data.granted}`,
+    });
+    res.json(next);
+  });
+
+  app.post('/api/dpdp-requests', (req, res) => {
+    const parsed = z.object({
+      residentId: z.string(),
+      type: z.enum(['Access', 'Correction', 'Erasure', 'Nomination']),
+      requestedBy: z.string().min(2),
+      summary: z.string().min(4),
+    }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid request.' });
+    const dueDate = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString();
+    const next = store.mutate((s) => {
+      s.dpdpRequests.unshift({
+        id: `dpdp-${Date.now()}`,
+        ...parsed.data,
+        status: 'Received',
+        createdAt: new Date().toISOString(),
+        dueDate,
+      });
+    }, 'dpdp.updated');
+    res.status(201).json(next);
+  });
+
+  app.post('/api/doctor-links', (req, res) => {
+    const parsed = z.object({ residentId: z.string(), ttlHours: z.number().default(72) }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'Invalid request.' });
+    const st = store.getState();
+    const resident = st.residents.find((r) => r.id === parsed.data.residentId);
+    if (!resident) return res.status(404).json({ error: 'Resident not found.' });
+    const branch = st.branches.find((b) => b.id === resident.branchId);
+    const { token, expiresAt } = store.createDoctorLink(resident.id, 'Family Portal', parsed.data.ttlHours);
+    res.status(201).json({
+      token,
+      expiresAt,
+      residentId: resident.id,
+      residentName: resident.fullName,
+      branchName: branch?.name || resident.branchId,
+      urlPath: `?doctorToken=${token}`,
+    });
+  });
+
+  app.get('/api/doctor-links/:token', (req, res) => {
+    const entry = store.resolveDoctorLink(req.params.token);
+    if (!entry) return res.status(404).json({ error: 'Link expired or invalid.' });
+    const st = store.getState();
+    const resident = st.residents.find((r) => r.id === entry.residentId);
+    if (!resident) return res.status(404).json({ error: 'Resident not found.' });
+    res.json({
+      expiresAt: entry.expiresAt,
+      resident,
+      vitals: st.vitals.filter((v) => v.residentId === resident.id).slice(-14),
+      marItems: st.marItems.filter((m) => m.residentId === resident.id),
+    });
+  });
+
+  // Resident SOS alert endpoint
+  app.post('/api/resident/sos', requireAuth(['resident', 'family']), (req: AuthedRequest, res) => {
+    const note = String(req.body?.note || 'Resident tapped SOS button');
+    authEngine.recordAudit({
+      userId: req.authUser!.id,
+      role: req.authUser!.role,
+      action: 'SOS_TRIGGERED',
+      entity: `residents/${req.authUser!.linkedResidentId || 'res-mehta'}`,
+      ipAddress: clientIp(req),
+      detail: note,
+    });
+    store.emit('sos.alert', { user: req.authUser!.fullName, note, timestamp: new Date().toISOString() });
+    res.json({ ok: true, message: 'On-duty nurse & floor supervisor alerted immediately.' });
+  });
+
+  // Existing Gemini endpoints retained gracefully
+  app.post('/api/ai/parse-voice-note', async (req, res) => {
+    try {
+      const result = await parseVoiceNoteToStructuredJson(String(req.body?.transcript || ''), store.getState().residents);
+      res.json(result);
+    } catch (err) {
+      res.status(502).json({ error: redactErrorForClient(err) });
+    }
+  });
+  app.post('/api/ai/generate-digest', async (req, res) => {
+    const st = store.getState();
+    const resident = st.residents.find((r) => r.id === req.body?.residentId);
+    if (!resident) return res.status(404).json({ error: 'Resident not found.' });
+    const latest = st.vitals.filter((v) => v.residentId === resident.id).slice(-1)[0];
+    try {
+      const digest = await generateEmpatheticFamilyDigest({
+        resident,
+        rawNotes: String(req.body?.rawNotes || ''),
+        latestVitalsSummary: latest ? `BP ${latest.systolic}/${latest.diastolic}, SpO2 ${latest.spo2}%` : 'Steady',
+        heldForClinician: Boolean(latest?.heldForClinician),
+      });
+      res.json(digest);
+    } catch (err) {
+      res.status(502).json({ error: redactErrorForClient(err) });
+    }
+  });
+  app.post('/api/ai/parse-receipt', async (req, res) => {
+    try {
+      res.json(await parseReceiptWithGemini(req.body || {}));
+    } catch (err) {
+      res.status(502).json({ error: redactErrorForClient(err) });
+    }
+  });
+  app.post('/api/ai/voice-agent', async (req, res) => {
+    try {
+      res.json(await runInboundVoiceAgentTurn(req.body || { message: '', language: 'Hinglish', history: [] }));
+    } catch (err) {
+      res.status(502).json({ error: redactErrorForClient(err) });
+    }
+  });
+
+  app.post('/api/reset-demo', (_req, res) => {
+    res.json(store.resetDemo());
+  });
+
+  // Safe global error handler (never leaks stack traces)
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    res.status(500).json({ error: redactErrorForClient(err) });
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(process.cwd(), 'dist');
+    if (fs.existsSync(distPath)) {
+      app.use(express.static(distPath));
+      app.get('*', (_req, res) => {
+        res.sendFile(path.join(distPath, 'index.html'));
+      });
+    }
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Gracias Living OS listening on http://localhost:${PORT}`);
+  });
+}
+
+startServer();

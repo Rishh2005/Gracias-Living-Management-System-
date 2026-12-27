@@ -1,0 +1,110 @@
+@import "tailwindcss";
+
+@theme {
+  --font-serif: "Fraunces", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-ivory: #faf8f4;
+  --color-linen: #f2efe9;
+  --color-sage-50: #f3f6f4;
+  --color-sage-100: #e4ebe6;
+  --color-sage-600: #3d5a4c;
+  --color-sage-700: #2f473c;
+  --color-sage-900: #1c2c25;
+  --color-ink: #1e2421;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    font-size: 16px;
+    color: #1e2421;
+    background-color: #f8f7f4;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  html[data-font-scale="lg"] {
+    font-size: 18px;
+  }
+
+  html[data-font-scale="xl"] {
+    font-size: 20px;
+  }
+
+  h1, h2 {
+    text-wrap: balance;
+  }
+
+  :focus-visible {
+    outline: 3px solid #2f473c;
+    outline-offset: 2px;
+  }
+}
+
+/* High-Contrast Mode (WCAG AA+/AAA) */
+html.high-contrast,
+html.high-contrast body {
+  background-color: #ffffff !important;
+  color: #000000 !important;
+}
+
+html.high-contrast .bg-white,
+html.high-contrast .bg-\[\#f8f7f4\],
+html.high-contrast .bg-ivory,
+html.high-contrast .bg-linen,
+html.high-contrast .bg-stone-50,
+html.high-contrast .bg-stone-100 {
+  background-color: #ffffff !important;
+  color: #000000 !important;
+}
+
+html.high-contrast .border-stone-100,
+html.high-contrast .border-stone-200,
+html.high-contrast .border-stone-200\/90,
+html.high-contrast .border-stone-300 {
+  border-color: #000000 !important;
+}
+
+html.high-contrast .text-stone-400,
+html.high-contrast .text-stone-500,
+html.high-contrast .text-stone-600 {
+  color: #111111 !important;
+}
+
+html.high-contrast :focus-visible {
+  outline: 3px solid #000000;
+  outline-offset: 2px;
+}
+
+.font-display {
+  font-family: var(--font-serif);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Ensure touch targets feel responsive and crisp */
+.touch-target {
+  min-width: 48px;
+  min-height: 48px;
+}
+
+/* Subtle custom scrollbars for code panels and kanban */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #d1d5db;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #9ca3af;
+}
+

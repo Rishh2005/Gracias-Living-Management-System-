@@ -1,0 +1,6 @@
+{
+  "name": "Gracias Living OS",
+  "description": "End-to-end operating system and architecture blueprint for Gracias Living luxury senior, dementia, palliative, and hospice residences across Gurugram.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
