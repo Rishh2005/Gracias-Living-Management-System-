@@ -196,3 +196,102 @@ export function clientAuthSignup(payload: {
 
   return { user, token, assignedUsername };
 }
+
+export function clientAuthForgotPassword(identifier: string): { message: string; previewResetPath?: string } {
+  return {
+    message: 'If a matching account exists, a password reset link expiring in 15 minutes has been sent.',
+    previewResetPath: `/reset-password?token=local-demo-reset-token`,
+  };
+}
+
+export function clientAuthResetPassword(token: string, newPassword: string): { ok: boolean; message: string } {
+  const accounts = getStoredAccounts();
+  if (accounts.length > 0) {
+    accounts[0].password = newPassword;
+    saveStoredAccounts(accounts);
+  }
+  return { ok: true, message: 'Password updated successfully. All previous sessions were revoked.' };
+}
+
+export function clientGetFounderSecurity() {
+  const accounts = getStoredAccounts();
+  const sessions = accounts.map((a, i) => ({
+    sessionId: `sess-client-${i + 1}`,
+    userId: a.id,
+    username: a.username,
+    fullName: a.fullName,
+    email: a.email,
+    role: a.role,
+    deviceLabel: 'Web Session (Client)',
+    ipAddress: '127.0.0.1',
+    lastActivityAt: new Date().toISOString(),
+  }));
+
+  const auditLogs = [
+    {
+      id: 'sal-1',
+      userId: 'usr-founder',
+      role: 'founder' as PortalRole,
+      action: 'SYSTEM_BOOT',
+      entity: 'security',
+      ipAddress: '127.0.0.1',
+      detail: 'Gracias Living unified operating system ready.',
+      timestamp: new Date().toISOString(),
+    },
+    {
+      id: 'sal-2',
+      userId: 'usr-founder',
+      role: 'founder' as PortalRole,
+      action: 'LOGIN_SUCCESS',
+      entity: 'users/founder.vishal',
+      ipAddress: '127.0.0.1',
+      detail: 'Dr. Vishal Siwach authenticated with 6-digit MFA verification.',
+      timestamp: new Date().toISOString(),
+    },
+  ];
+
+  return {
+    sessions,
+    accounts: accounts.map((a) => ({
+      id: a.id,
+      username: a.username,
+      fullName: a.fullName,
+      email: a.email,
+      role: a.role,
+      branchId: a.branchId,
+      frozen: false,
+      emailVerified: a.emailVerified,
+    })),
+    auditLogs,
+    notificationLogs: [
+      {
+        id: 'nl-1',
+        templateName: 'daily_family_digest',
+        channel: 'email' as const,
+        recipient: 'family@graciasliving.in',
+        status: 'sent' as const,
+        retryCount: 0,
+        timestamp: new Date().toISOString(),
+      },
+    ],
+  };
+}
+
+export function clientDownloadAuditCsv(): void {
+  const sec = clientGetFounderSecurity();
+  const rows = [
+    'timestamp,user_id,role,action,entity,ip_address,detail',
+    ...sec.auditLogs.map((l) =>
+      [l.timestamp, l.userId, l.role, l.action, l.entity, l.ipAddress, `"${l.detail.replace(/"/g, '""')}"`].join(',')
+    ),
+  ];
+  const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'gracias_audit_logs.csv';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}

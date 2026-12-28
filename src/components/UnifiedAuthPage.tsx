@@ -75,6 +75,43 @@ export function UnifiedAuthPage() {
     }
   };
 
+  const handleQuickDemo = async (demo: {
+    identifier: string;
+    password: string;
+    mfaCode?: string;
+  }) => {
+    clearAlerts();
+    setIdentifier(demo.identifier);
+    setPassword(demo.password);
+    if (demo.mfaCode) {
+      setMfaCode(demo.mfaCode);
+      setMfaRequired(true);
+    } else {
+      setMfaCode('');
+      setMfaRequired(false);
+    }
+    setSubmitting(true);
+    try {
+      const res = await authLogin({
+        identifier: demo.identifier,
+        password: demo.password,
+        rememberMe: true,
+        mfaCode: demo.mfaCode,
+      });
+      if ('requiresMfa' in res) {
+        setMfaRequired(true);
+        setInfo(res.message);
+      } else {
+        setSession(res.token, res.user);
+        navigate(workspacePathFor(res.user.role));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to sign in');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const previewAssignedUsername = buildFamilyUsernameFromResidence(branchId, fullName || email || 'member');
 
   const handleSignup = async (e: React.FormEvent) => {
@@ -358,6 +395,66 @@ export function UnifiedAuthPage() {
                           ? 'साइन इन करें'
                           : 'Continue'}
                   </button>
+
+                  <div className="pt-3 border-t border-stone-200/80 space-y-2">
+                    <div className="flex items-center justify-between text-xs text-stone-500 font-medium">
+                      <span>{lang === 'hi' ? 'त्वरित डेमो खाते (1-क्लिक)' : 'One-Click Demo Portals'}</span>
+                      <span className="text-[11px] text-emerald-700 font-normal">Offline & Cloud Ready</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleQuickDemo({ identifier: 'founder.vishal', password: 'Gracias@2027', mfaCode: '246810' })}
+                        className="p-2.5 rounded-xl border border-stone-200 bg-stone-50/70 hover:bg-stone-100 hover:border-stone-300 text-left transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between text-[11px] font-semibold text-stone-900">
+                          <span>Founder</span>
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-mono">MFA</span>
+                        </div>
+                        <div className="text-[11px] text-stone-600 font-mono truncate">founder.vishal</div>
+                        <div className="text-[10px] text-stone-500 truncate">Dr. Vishal Siwach</div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleQuickDemo({ identifier: 'nurse.priya', password: 'Nurse@2027' })}
+                        className="p-2.5 rounded-xl border border-stone-200 bg-stone-50/70 hover:bg-stone-100 hover:border-stone-300 text-left transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between text-[11px] font-semibold text-stone-900">
+                          <span>Nurse</span>
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-blue-100 text-blue-800">Blossom</span>
+                        </div>
+                        <div className="text-[11px] text-stone-600 font-mono truncate">nurse.priya</div>
+                        <div className="text-[10px] text-stone-500 truncate">Nurse Priya Nair</div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleQuickDemo({ identifier: 'family.ananya', password: 'Family@2027' })}
+                        className="p-2.5 rounded-xl border border-stone-200 bg-stone-50/70 hover:bg-stone-100 hover:border-stone-300 text-left transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between text-[11px] font-semibold text-stone-900">
+                          <span>Family</span>
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">Mehta Ji</span>
+                        </div>
+                        <div className="text-[11px] text-stone-600 font-mono truncate">family.ananya</div>
+                        <div className="text-[10px] text-stone-500 truncate">Ananya Mehta</div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleQuickDemo({ identifier: 'resident.mehta', password: 'Mehta@2027' })}
+                        className="p-2.5 rounded-xl border border-stone-200 bg-stone-50/70 hover:bg-stone-100 hover:border-stone-300 text-left transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between text-[11px] font-semibold text-stone-900">
+                          <span>Resident</span>
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-100 text-purple-800">Room 204</span>
+                        </div>
+                        <div className="text-[11px] text-stone-600 font-mono truncate">resident.mehta</div>
+                        <div className="text-[10px] text-stone-500 truncate">Ramesh Mehta</div>
+                      </button>
+                    </div>
+                  </div>
                 </form>
               )}
 

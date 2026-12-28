@@ -59,25 +59,33 @@ function AppRouter() {
       });
 
     // Live SSE event stream for vitals alerts, bed status changes & automations
-    const evtSource = new EventSource('/api/events');
-    evtSource.onmessage = (event) => {
-      try {
-        const parsed = JSON.parse(event.data) as { type?: string };
-        if (parsed.type && parsed.type !== 'connected') {
-          fetchScopedState(token)
-            .then((fresh) => {
-              if (mounted) setState(fresh);
-            })
-            .catch(() => {});
+    let evtSource: EventSource | null = null;
+    try {
+      evtSource = new EventSource('/api/events');
+      evtSource.onmessage = (event) => {
+        try {
+          const parsed = JSON.parse(event.data) as { type?: string };
+          if (parsed.type && parsed.type !== 'connected') {
+            fetchScopedState(token)
+              .then((fresh) => {
+                if (mounted) setState(fresh);
+              })
+              .catch(() => {});
+          }
+        } catch {
+          // ignore heartbeat parse
         }
-      } catch {
-        // ignore heartbeat parse
-      }
-    };
+      };
+      evtSource.onerror = () => {
+        evtSource?.close();
+      };
+    } catch {
+      // ignore
+    }
 
     return () => {
       mounted = false;
-      evtSource.close();
+      evtSource?.close();
     };
   }, [token, user]);
 

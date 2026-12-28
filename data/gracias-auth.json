@@ -165,9 +165,79 @@
       "failedAttempts": 0,
       "lastFailedAtMs": 0,
       "createdAt": "2026-12-27T12:48:44.128Z"
+    },
+    {
+      "id": "usr-1798437229044-772",
+      "username": "family.blossom.rohan",
+      "role": "family",
+      "fullName": "Rohan Gupta",
+      "email": "rohan.gupta.test@gmail.com",
+      "branchId": "blossom",
+      "linkedResidentId": "res-mehta",
+      "passwordSalt": "96da48d44ed4963053163ccd0816af65",
+      "passwordHash": "34905bc4fdb7d63a6ecdbd1c709a5e32c0c5e9ae54eb06524db5ee4bd978b1d6221b67969913533fb818d220b1259d01104ecbaecfa3f8d4183f4485cc201dcb",
+      "emailVerified": false,
+      "mfaEnabled": false,
+      "preferredLang": "en",
+      "onboardingCompleted": false,
+      "onboardingSkipped": false,
+      "frozen": false,
+      "failedAttempts": 0,
+      "lastFailedAtMs": 0,
+      "createdAt": "2026-12-28T05:53:49.044Z"
     }
   ],
   "auditLogs": [
+    {
+      "id": "sal-1798437229048-853",
+      "timestamp": "2026-12-28T05:53:49.048Z",
+      "userId": "usr-1798437229044-772",
+      "role": "family",
+      "action": "SIGNUP_SUCCESS",
+      "entity": "users/family.blossom.rohan",
+      "ipAddress": "127.0.0.1",
+      "detail": "Gmail signup assigned family.blossom.rohan (blossom) → family workspace"
+    },
+    {
+      "id": "sal-1798437172034-661",
+      "timestamp": "2026-12-28T05:52:52.034Z",
+      "userId": "usr-resident",
+      "role": "resident",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/resident.mehta",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, l) → resident"
+    },
+    {
+      "id": "sal-1798437151942-316",
+      "timestamp": "2026-12-28T05:52:31.942Z",
+      "userId": "usr-family",
+      "role": "family",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/family.ananya",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, l) → family"
+    },
+    {
+      "id": "sal-1798437126216-656",
+      "timestamp": "2026-12-28T05:52:06.216Z",
+      "userId": "usr-founder",
+      "role": "founder",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/founder.vishal",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, l) → founder"
+    },
+    {
+      "id": "sal-1798437099513-406",
+      "timestamp": "2026-12-28T05:51:39.513Z",
+      "userId": "usr-nurse",
+      "role": "nurse",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/nurse.priya",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, l) → nurse"
+    },
     {
       "id": "sal-1798435172872-193",
       "timestamp": "2026-12-28T05:19:32.872Z",
@@ -1120,6 +1190,10 @@
     }
   ],
   "revokedSessionIds": [
+    "sess-be9435bb9371",
+    "sess-701aa3f01eed",
+    "sess-d630751d7d9c",
+    "sess-3fce1f54cf46",
     "sess-591f97d68fcd"
   ]
 }

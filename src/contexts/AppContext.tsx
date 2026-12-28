@@ -77,9 +77,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
 
-  // Strictly in-memory session token (secure by default)
-  const [token, setToken] = useState<string | null>(null);
-  const [user, setUser] = useState<AuthUser | null>(null);
+  // Session token & user (persisted in localStorage for seamless static & Vercel deployment)
+  const [token, setToken] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem('gl_current_token') || null;
+    } catch {
+      return null;
+    }
+  });
+  const [user, setUser] = useState<AuthUser | null>(() => {
+    try {
+      const raw = localStorage.getItem('gl_current_user');
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  });
   const [tourOpen, setTourOpen] = useState(false);
   const [integrations, setIntegrations] = useState<IntegrationStatus>(DEFAULT_INTEGRATIONS);
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
@@ -184,6 +197,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setUser(nextUser);
       setSessionNotice(null);
       lastActivityRef.current = Date.now();
+      try {
+        localStorage.setItem('gl_current_token', nextToken);
+        localStorage.setItem('gl_current_user', JSON.stringify(nextUser));
+      } catch {
+        // ignore
+      }
       if (nextUser.role === 'resident') {
         setLang(nextUser.preferredLang || 'hi');
         if (fontScale === 'base') setFontScale('lg');
@@ -205,6 +224,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setToken(null);
       setUser(null);
       setTourOpen(false);
+      try {
+        localStorage.removeItem('gl_current_token');
+        localStorage.removeItem('gl_current_user');
+      } catch {
+        // ignore
+      }
       if (oldToken) {
         authLogout(oldToken).catch(() => {});
       }
@@ -221,6 +246,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setToken(null);
     setUser(null);
     setTourOpen(false);
+    try {
+      localStorage.removeItem('gl_current_token');
+      localStorage.removeItem('gl_current_user');
+    } catch {
+      // ignore
+    }
     setSessionNotice('Signed out from all active devices and sessions.');
     navigate('/', true);
   }, [navigate, stopSpeaking, token]);
