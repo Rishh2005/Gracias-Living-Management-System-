@@ -3,7 +3,9 @@ import path from 'node:path';
 import type { AppStatePayload, AuditLogEntry, BranchId, RoleId } from '../src/types.ts';
 import { createSeedState } from './seed.ts';
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const CWD_DATA_DIR = path.resolve(process.cwd(), 'data');
+const MODULE_DATA_DIR = path.resolve(import.meta.dirname, '..', 'data');
+const DATA_DIR = fs.existsSync(CWD_DATA_DIR) ? CWD_DATA_DIR : MODULE_DATA_DIR;
 const DB_FILE = path.join(DATA_DIR, 'gracias-db.json');
 
 type SseListener = (event: { type: string; payload: unknown; timestamp: string }) => void;

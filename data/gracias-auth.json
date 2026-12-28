@@ -169,6 +169,116 @@
   ],
   "auditLogs": [
     {
+      "id": "sal-1798434576038-237",
+      "timestamp": "2026-12-28T05:09:36.038Z",
+      "userId": "usr-founder",
+      "role": "founder",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/founder.vishal",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, l) → founder"
+    },
+    {
+      "id": "sal-1798434534014-486",
+      "timestamp": "2026-12-28T05:08:54.014Z",
+      "userId": "usr-founder",
+      "role": "founder",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/founder.vishal",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, l) → founder"
+    },
+    {
+      "id": "sal-1798434488764-157",
+      "timestamp": "2026-12-28T05:08:08.764Z",
+      "userId": "usr-resident",
+      "role": "resident",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/resident.mehta",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (node) → resident"
+    },
+    {
+      "id": "sal-1798434488698-146",
+      "timestamp": "2026-12-28T05:08:08.698Z",
+      "userId": "usr-family",
+      "role": "family",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/family.ananya",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (node) → family"
+    },
+    {
+      "id": "sal-1798434488638-173",
+      "timestamp": "2026-12-28T05:08:08.638Z",
+      "userId": "usr-nurse",
+      "role": "nurse",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/nurse.priya",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (node) → nurse"
+    },
+    {
+      "id": "sal-1798434488552-532",
+      "timestamp": "2026-12-28T05:08:08.552Z",
+      "userId": "usr-founder",
+      "role": "founder",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/founder.vishal",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (node) → founder"
+    },
+    {
+      "id": "sal-1798434230337-95",
+      "timestamp": "2026-12-28T05:03:50.337Z",
+      "userId": "usr-resident",
+      "role": "resident",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/resident.mehta",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (node) → resident"
+    },
+    {
+      "id": "sal-1798434230276-710",
+      "timestamp": "2026-12-28T05:03:50.276Z",
+      "userId": "usr-family",
+      "role": "family",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/family.ananya",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (node) → family"
+    },
+    {
+      "id": "sal-1798434230197-580",
+      "timestamp": "2026-12-28T05:03:50.197Z",
+      "userId": "usr-nurse",
+      "role": "nurse",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/nurse.priya",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (node) → nurse"
+    },
+    {
+      "id": "sal-1798434230118-773",
+      "timestamp": "2026-12-28T05:03:50.118Z",
+      "userId": "usr-founder",
+      "role": "founder",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/founder.vishal",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (node) → founder"
+    },
+    {
+      "id": "sal-1798434230015-117",
+      "timestamp": "2026-12-28T05:03:50.015Z",
+      "userId": "usr-founder",
+      "role": "founder",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/founder.vishal",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (node) → founder"
+    },
+    {
       "id": "sal-1798398982645-763",
       "timestamp": "2026-12-27T19:16:22.645Z",
       "userId": "usr-family",
@@ -948,5 +1058,8 @@
       "detail": "Initialized isolated 4-portal RBAC auth engine with immutable audit logging.",
       "timestamp": "2026-12-27T10:57:23.379Z"
     }
+  ],
+  "revokedSessionIds": [
+    "sess-591f97d68fcd"
   ]
 }

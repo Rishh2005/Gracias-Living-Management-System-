@@ -65,7 +65,9 @@ export async function authLogin(payload: {
     return data as { requiresMfa: true; message: string };
   }
   if (!res.ok) {
-    const err = new Error((data as { error?: string }).error || 'Login failed') as Error & { status?: number };
+    const err = new Error(
+      (data as { error?: string }).error || `Login failed (HTTP ${res.status})`
+    ) as Error & { status?: number };
     err.status = res.status;
     throw err;
   }

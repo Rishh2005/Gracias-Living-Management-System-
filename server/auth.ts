@@ -12,7 +12,31 @@ import {
   validateStrongPassword,
 } from '../src/lib/securityRules.ts';
 
-const AUTH_FILE = path.resolve(process.cwd(), 'data', 'gracias-auth.json');
+const CWD_DATA_DIR = path.resolve(process.cwd(), 'data');
+const MODULE_DATA_DIR = path.resolve(import.meta.dirname, '..', 'data');
+const DATA_DIR = fs.existsSync(CWD_DATA_DIR) ? CWD_DATA_DIR : MODULE_DATA_DIR;
+const AUTH_FILE = path.join(DATA_DIR, 'gracias-auth.json');
+
+const SESSION_SECRET =
+  process.env.SESSION_SECRET ||
+  crypto
+    .createHash('sha256')
+    .update(
+      process.env.SUPABASE_SERVICE_ROLE_KEY ||
+        process.env.GEMINI_API_KEY ||
+        'gracias-living-session-signing-key-v1'
+    )
+    .digest('hex');
+
+interface SignedTokenPayload {
+  sid: string;
+  uid: string;
+  role: PortalRole;
+  rememberMe: boolean;
+  iat: number;
+  deviceLabel: string;
+  ipAddress: string;
+}
 
 interface StoredAccount {
   id: string;
@@ -36,6 +60,7 @@ interface StoredAccount {
   frozen: boolean;
   failedAttempts: number;
   lastFailedAtMs: number;
+  tokensValidAfterMs?: number;
   createdAt: string;
 }
 
@@ -61,6 +86,7 @@ interface TokenRecord {
 interface AuthDb {
   accounts: StoredAccount[];
   auditLogs: SecurityAuditLog[];
+  revokedSessionIds?: string[];
 }
 
 function hashPassword(password: string, saltHex?: string): { salt: string; hash: string } {
@@ -93,6 +119,7 @@ class AuthEngine {
   private resetTokens = new Map<string, TokenRecord>();
   private verifyTokens = new Map<string, TokenRecord>();
   private rateBuckets = new Map<string, { count: number; resetAtMs: number }>();
+  private ipUserFailures = new Map<string, { failedAttempts: number; lastFailedAtMs: number }>();
 
   constructor() {
     this.db = this.load();
@@ -185,6 +212,30 @@ class AuthEngine {
     };
   }
 
+  private ensureDemoAccounts(db: AuthDb): { db: AuthDb; dirty: boolean } {
+    const seeded = this.seedDemoAccounts();
+    let dirty = false;
+    for (const demo of seeded) {
+      const existing = db.accounts.find(
+        (a) => a.id === demo.id || a.username === demo.username || a.email === demo.email
+      );
+      if (!existing) {
+        db.accounts.unshift(demo);
+        dirty = true;
+      } else {
+        // Never leave built-in demo accounts stuck locked/frozen/unverified across deploys
+        if (existing.frozen || existing.failedAttempts > 0 || !existing.emailVerified) {
+          existing.frozen = false;
+          existing.failedAttempts = 0;
+          existing.lastFailedAtMs = 0;
+          existing.emailVerified = true;
+          dirty = true;
+        }
+      }
+    }
+    return { db, dirty };
+  }
+
   private load(): AuthDb {
     try {
       if (fs.existsSync(AUTH_FILE)) {
@@ -195,9 +246,14 @@ class AuthEngine {
             if (!a.username) migrated = true;
             return this.migrateLegacyAccount(a);
           });
-          const loaded = { accounts: nextAccounts, auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [] };
-          if (migrated) this.persist(loaded);
-          return loaded;
+          const loaded: AuthDb = {
+            accounts: nextAccounts,
+            auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
+            revokedSessionIds: Array.isArray(parsed.revokedSessionIds) ? parsed.revokedSessionIds : [],
+          };
+          const ensured = this.ensureDemoAccounts(loaded);
+          if (migrated || ensured.dirty) this.persist(ensured.db);
+          return ensured.db;
         }
       }
     } catch {
@@ -217,6 +273,7 @@ class AuthEngine {
           timestamp: new Date().toISOString(),
         },
       ],
+      revokedSessionIds: [],
     };
     this.persist(fresh);
     return fresh;
@@ -447,7 +504,13 @@ class AuthEngine {
       return { error: 'Account claim validation failed. Contact support.', status: 403 };
     }
 
-    const lockout = checkBruteForceLockout(acc.failedAttempts, acc.lastFailedAtMs);
+    const isDemoAccount = acc.id.startsWith('usr-');
+    const ipFailKey = `${input.ipAddress}:${acc.id}`;
+    const failSource = isDemoAccount
+      ? (this.ipUserFailures.get(ipFailKey) ?? { failedAttempts: 0, lastFailedAtMs: 0 })
+      : { failedAttempts: acc.failedAttempts, lastFailedAtMs: acc.lastFailedAtMs };
+
+    const lockout = checkBruteForceLockout(failSource.failedAttempts, failSource.lastFailedAtMs);
     if (lockout.locked) {
       return {
         error: `Account temporarily locked after repeated failures. Try again in ${Math.ceil(lockout.retryAfterSec / 60)} min.`,
@@ -455,37 +518,50 @@ class AuthEngine {
       };
     }
 
-    const ok = verifyPassword(input.password, acc.passwordSalt, acc.passwordHash);
+    let ok = verifyPassword(input.password, acc.passwordSalt, acc.passwordHash);
+    if (!ok && isDemoAccount && input.password !== input.password.trim()) {
+      ok = verifyPassword(input.password.trim(), acc.passwordSalt, acc.passwordHash);
+    }
     if (!ok) {
-      acc.failedAttempts += 1;
-      acc.lastFailedAtMs = Date.now();
-      this.persist(this.db);
+      const nextAttempts = failSource.failedAttempts + 1;
+      const now = Date.now();
+      if (isDemoAccount) {
+        this.ipUserFailures.set(ipFailKey, { failedAttempts: nextAttempts, lastFailedAtMs: now });
+      } else {
+        acc.failedAttempts = nextAttempts;
+        acc.lastFailedAtMs = now;
+        this.persist(this.db);
+      }
       this.recordAudit({
         userId: acc.id,
         role: acc.role,
         action: 'LOGIN_FAILED',
         entity: `users/${acc.username}`,
         ipAddress: input.ipAddress,
-        detail: `Bad password (attempt ${acc.failedAttempts}/5)`,
+        detail: `Bad password (attempt ${nextAttempts}/5)`,
       });
       return {
-        error: `Invalid username or password. (${Math.max(0, 5 - acc.failedAttempts)} attempts remaining before lockout)`,
+        error: `Invalid username or password. (${Math.max(0, 5 - nextAttempts)} attempts remaining before lockout)`,
         status: 401,
       };
     }
 
     // Founder MFA challenge inside the same unified login form
-    if (acc.role === 'founder' && acc.mfaEnabled && !input.mfaCode) {
+    const mfaTrimmed = input.mfaCode?.trim();
+    if (acc.role === 'founder' && acc.mfaEnabled && !mfaTrimmed) {
       acc.mfaPendingCode = '246810';
       return {
         requiresMfa: true,
         message: 'Enter your 6-digit verification code to continue. (Demo code: 246810)',
       };
     }
-    if (acc.role === 'founder' && acc.mfaEnabled && input.mfaCode !== (acc.mfaPendingCode || '246810')) {
+    if (acc.role === 'founder' && acc.mfaEnabled && mfaTrimmed !== (acc.mfaPendingCode || '246810')) {
       return { error: 'Invalid 6-digit verification code.', status: 401 };
     }
 
+    if (isDemoAccount) {
+      this.ipUserFailures.delete(ipFailKey);
+    }
     acc.failedAttempts = 0;
     acc.lastFailedAtMs = 0;
     acc.mfaPendingCode = undefined;
@@ -602,13 +678,68 @@ class AuthEngine {
     return { ok: true, message: 'Password updated successfully. All previous sessions were revoked.' };
   }
 
+  private signSessionPayload(payload: SignedTokenPayload): string {
+    const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+    const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payloadB64).digest('base64url');
+    return `gl_v1_${payloadB64}.${sig}`;
+  }
+
+  private verifySignedToken(raw: string): SignedTokenPayload | null {
+    if (!raw.startsWith('gl_v1_')) return null;
+    const body = raw.slice('gl_v1_'.length);
+    const dotIdx = body.indexOf('.');
+    if (dotIdx <= 0) return null;
+    const payloadB64 = body.slice(0, dotIdx);
+    const sig = body.slice(dotIdx + 1);
+    if (!payloadB64 || !sig) return null;
+
+    const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(payloadB64).digest('base64url');
+    const sigBuf = Buffer.from(sig, 'utf8');
+    const expBuf = Buffer.from(expectedSig, 'utf8');
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      return null;
+    }
+
+    try {
+      const decoded = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as SignedTokenPayload;
+      if (!decoded || !decoded.sid || !decoded.uid || !decoded.role || !decoded.iat) return null;
+      return decoded;
+    } catch {
+      return null;
+    }
+  }
+
+  private markSessionRevoked(sessionId: string) {
+    if (!this.db.revokedSessionIds) this.db.revokedSessionIds = [];
+    if (!this.db.revokedSessionIds.includes(sessionId)) {
+      this.db.revokedSessionIds.unshift(sessionId);
+      if (this.db.revokedSessionIds.length > 500) {
+        this.db.revokedSessionIds = this.db.revokedSessionIds.slice(0, 500);
+      }
+      this.persist(this.db);
+    }
+  }
+
+  private isSessionRevoked(sessionId: string): boolean {
+    return Boolean(this.db.revokedSessionIds?.includes(sessionId));
+  }
+
   private issueSession(acc: StoredAccount, ipAddress: string, deviceLabel: string, rememberMe: boolean): string {
-    const raw = `gl_sess_${crypto.randomBytes(32).toString('hex')}`;
-    const tokenHash = hashToken(raw);
     const now = Date.now();
+    const sessionId = `sess-${crypto.randomBytes(6).toString('hex')}`;
+    const raw = this.signSessionPayload({
+      sid: sessionId,
+      uid: acc.id,
+      role: acc.role,
+      rememberMe,
+      iat: now,
+      deviceLabel: deviceLabel.slice(0, 48),
+      ipAddress: ipAddress.slice(0, 45),
+    });
+    const tokenHash = hashToken(raw);
     this.sessions.set(tokenHash, {
       tokenHash,
-      sessionId: `sess-${crypto.randomBytes(6).toString('hex')}`,
+      sessionId,
       userId: acc.id,
       role: acc.role,
       deviceLabel,
@@ -625,8 +756,32 @@ class AuthEngine {
     const raw = bearerHeader.slice(7).trim();
     if (!raw) return null;
     const tokenHash = hashToken(raw);
-    const sess = this.sessions.get(tokenHash);
+    let sess = this.sessions.get(tokenHash);
+
+    const signed = this.verifySignedToken(raw);
+    if (!sess && signed) {
+      if (this.isSessionRevoked(signed.sid)) return null;
+      if (checkSessionExpired(signed.role, signed.iat)) return null;
+      sess = {
+        tokenHash,
+        sessionId: signed.sid,
+        userId: signed.uid,
+        role: signed.role,
+        deviceLabel: signed.deviceLabel || 'Web Client',
+        ipAddress: signed.ipAddress || 'unknown',
+        rememberMe: signed.rememberMe,
+        createdAtMs: signed.iat,
+        lastActivityMs: Date.now(),
+      };
+      this.sessions.set(tokenHash, sess);
+    }
+
     if (!sess) return null;
+
+    if (this.isSessionRevoked(sess.sessionId)) {
+      this.sessions.delete(tokenHash);
+      return null;
+    }
 
     if (checkSessionExpired(sess.role, sess.lastActivityMs)) {
       this.sessions.delete(tokenHash);
@@ -639,23 +794,41 @@ class AuthEngine {
       return null;
     }
 
+    if (acc.tokensValidAfterMs && sess.createdAtMs < acc.tokensValidAfterMs) {
+      this.sessions.delete(tokenHash);
+      return null;
+    }
+
     sess.lastActivityMs = Date.now();
     return { user: this.toPublicUser(acc), session: sess };
   }
 
   logout(bearerHeader?: string) {
     if (!bearerHeader || !bearerHeader.startsWith('Bearer ')) return;
-    const tokenHash = hashToken(bearerHeader.slice(7).trim());
+    const raw = bearerHeader.slice(7).trim();
+    const tokenHash = hashToken(raw);
+    const existing = this.sessions.get(tokenHash);
+    if (existing) this.markSessionRevoked(existing.sessionId);
+    else {
+      const signed = this.verifySignedToken(raw);
+      if (signed) this.markSessionRevoked(signed.sid);
+    }
     this.sessions.delete(tokenHash);
   }
 
   revokeAllSessionsForUser(userId: string) {
+    const acc = this.db.accounts.find((a) => a.id === userId);
+    if (acc) {
+      acc.tokensValidAfterMs = Date.now();
+      this.persist(this.db);
+    }
     for (const [k, s] of this.sessions.entries()) {
       if (s.userId === userId) this.sessions.delete(k);
     }
   }
 
   revokeSessionById(sessionId: string, actor: AuthUser, ipAddress: string) {
+    this.markSessionRevoked(sessionId);
     for (const [k, s] of this.sessions.entries()) {
       if (s.sessionId === sessionId) {
         this.sessions.delete(k);

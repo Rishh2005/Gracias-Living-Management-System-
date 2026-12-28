@@ -2,7 +2,6 @@ import 'dotenv/config';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createServer as createViteServer } from 'vite';
 import { z } from 'zod';
 import { store } from './server/store.ts';
 import { authEngine } from './server/auth.ts';
@@ -34,7 +33,7 @@ import {
 import { redactErrorForClient } from './src/lib/securityRules.ts';
 import type { AuthUser, PortalRole } from './src/lib/portalTypes.ts';
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
 interface AuthedRequest extends Request {
   authUser?: AuthUser;
@@ -80,16 +79,21 @@ function rateLimit(max: number, windowMs: number, bucketPrefix: string) {
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '15mb' }));
 
-  // CORS whitelisting
+  // CORS whitelisting (permits same-host Cloud Run/proxy origin + explicit CORS_ALLOWED_ORIGINS)
   const allowedOrigins = (process.env.CORS_ALLOWED_ORIGINS || '')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
   app.use((req, res, next) => {
     const origin = req.headers.origin;
-    if (origin && allowedOrigins.includes(origin)) {
+    const host = req.headers.host;
+    const isSameHost = Boolean(
+      origin && host && (origin === `https://${host}` || origin === `http://${host}`)
+    );
+    if (origin && (isSameHost || allowedOrigins.includes(origin))) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
@@ -1091,19 +1095,22 @@ async function startServer() {
     res.json(store.resetDemo());
   });
 
-  // Safe global error handler (never leaks stack traces)
-  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
-    res.status(500).json({ error: redactErrorForClient(err) });
+  // Return JSON 404 for unknown API routes before SPA HTML fallback
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'API route not found.' });
   });
 
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(process.cwd(), 'dist');
+    const cwdDist = path.resolve(process.cwd(), 'dist');
+    const modDist = path.resolve(import.meta.dirname, 'dist');
+    const distPath = fs.existsSync(cwdDist) ? cwdDist : modDist;
     if (fs.existsSync(distPath)) {
       app.use(express.static(distPath));
       app.get('*', (_req, res) => {
@@ -1112,8 +1119,13 @@ async function startServer() {
     }
   }
 
+  // Safe global error handler (never leaks stack traces)
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    res.status(500).json({ error: redactErrorForClient(err) });
+  });
+
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Gracias Living OS listening on http://localhost:${PORT}`);
+    console.log(`Gracias Living OS listening on http://0.0.0.0:${PORT}`);
   });
 }
 
