@@ -97,7 +97,7 @@ export function UnifiedAuthPage() {
         phone: phone || undefined,
         branchId,
       });
-      if (res.previewVerifyPath) {
+      if ('previewVerifyPath' in res && typeof res.previewVerifyPath === 'string') {
         setPreviewVerifyPath(res.previewVerifyPath);
       }
       setSession(res.token, res.user);

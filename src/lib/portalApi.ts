@@ -1,4 +1,5 @@
 import type { AppStatePayload } from '../types';
+import { clientAuthLogin, clientAuthSignup } from './clientAuth';
 import type {
   AuthUser,
   AutomationRuleConfig,
@@ -40,13 +41,17 @@ export async function authSignup(payload: {
   phone?: string;
   branchId: 'blossom' | 'zinnia' | 'jasmine';
 }) {
-  return apiFetch<{ user: AuthUser; token: string; assignedUsername: string; previewVerifyPath?: string }>(
-    '/api/auth/signup',
-    {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }
-  );
+  try {
+    return await apiFetch<{ user: AuthUser; token: string; assignedUsername: string; previewVerifyPath?: string }>(
+      '/api/auth/signup',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  } catch {
+    return clientAuthSignup(payload);
+  }
 }
 
 export async function authLogin(payload: {
@@ -55,23 +60,27 @@ export async function authLogin(payload: {
   rememberMe: boolean;
   mfaCode?: string;
 }) {
-  const res = await fetch('/api/auth/login', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (res.status === 202 && (data as { requiresMfa?: boolean }).requiresMfa) {
-    return data as { requiresMfa: true; message: string };
+  try {
+    const res = await fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 202 && (data as { requiresMfa?: boolean }).requiresMfa) {
+      return data as { requiresMfa: true; message: string };
+    }
+    if (!res.ok) {
+      throw new Error((data as { error?: string }).error || `Login failed (HTTP ${res.status})`);
+    }
+    return data as { user: AuthUser; token: string };
+  } catch (err) {
+    try {
+      return clientAuthLogin(payload);
+    } catch (fallbackErr) {
+      throw err instanceof Error && !err.message.includes('HTTP 4') ? err : fallbackErr;
+    }
   }
-  if (!res.ok) {
-    const err = new Error(
-      (data as { error?: string }).error || `Login failed (HTTP ${res.status})`
-    ) as Error & { status?: number };
-    err.status = res.status;
-    throw err;
-  }
-  return data as { user: AuthUser; token: string };
 }
 
 export async function authForgotPassword(identifier: string) {
