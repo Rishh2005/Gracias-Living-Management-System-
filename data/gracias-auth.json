@@ -169,6 +169,66 @@
   ],
   "auditLogs": [
     {
+      "id": "sal-1798435172872-193",
+      "timestamp": "2026-12-28T05:19:32.872Z",
+      "userId": "usr-resident",
+      "role": "resident",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/resident.mehta",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (node) → resident"
+    },
+    {
+      "id": "sal-1798435172792-71",
+      "timestamp": "2026-12-28T05:19:32.793Z",
+      "userId": "usr-family",
+      "role": "family",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/family.ananya",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (node) → family"
+    },
+    {
+      "id": "sal-1798435172684-719",
+      "timestamp": "2026-12-28T05:19:32.684Z",
+      "userId": "usr-nurse",
+      "role": "nurse",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/nurse.priya",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (node) → nurse"
+    },
+    {
+      "id": "sal-1798435172587-355",
+      "timestamp": "2026-12-28T05:19:32.587Z",
+      "userId": "usr-founder",
+      "role": "founder",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/founder.vishal",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (node) → founder"
+    },
+    {
+      "id": "sal-1798435137729-561",
+      "timestamp": "2026-12-28T05:18:57.729Z",
+      "userId": "usr-founder",
+      "role": "founder",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/founder.vishal",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (node) → founder"
+    },
+    {
+      "id": "sal-1798435137659-604",
+      "timestamp": "2026-12-28T05:18:57.659Z",
+      "userId": "usr-founder",
+      "role": "founder",
+      "action": "LOGIN_SUCCESS",
+      "entity": "users/founder.vishal",
+      "ipAddress": "127.0.0.1",
+      "detail": "Signed in via unified auth (node) → founder"
+    },
+    {
       "id": "sal-1798434576038-237",
       "timestamp": "2026-12-28T05:09:36.038Z",
       "userId": "usr-founder",
